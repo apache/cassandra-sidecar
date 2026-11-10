@@ -29,6 +29,8 @@ import java.util.regex.Pattern;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import com.fasterxml.jackson.databind.JsonMappingException;
 import org.apache.cassandra.sidecar.common.server.dns.DnsResolver;
@@ -618,6 +620,60 @@ class SidecarConfigurationTest
         assertThat(liveMigrationConfiguration.migrationMap()).isNotNull()
                                                              .hasSize(1)
                                                              .containsEntry("localhost1", "localhost4");
+    }
+
+    @Test
+    void testSidecarLiveMigrationDirectIoConfiguration() throws IOException
+    {
+        // The yaml sets both values to something other than the defaults
+        Path yamlPath = yaml("config/sidecar_live_migration.yaml");
+        SidecarConfiguration config = SidecarConfigurationImpl.readYamlConfiguration(yamlPath);
+        LiveMigrationConfiguration liveMigrationConfiguration = config.liveMigrationConfiguration();
+        assertThat(liveMigrationConfiguration).isNotNull();
+
+        assertThat(liveMigrationConfiguration.directIoStreamingEnabled()).isTrue();
+        assertThat(liveMigrationConfiguration.directIoChunkSizeBytes()).isEqualTo(131072);
+    }
+
+    @Test
+    void testLiveMigrationDirectIoConfigurationDefaults() throws IOException
+    {
+        // Direct I/O settings are optional, so absent values fall back to the defaults
+        String yaml = "live_migration:\n" +
+                      "  max_concurrent_file_requests: 20";
+        LiveMigrationConfiguration liveMigrationConfiguration =
+        SidecarConfigurationImpl.fromYamlString(yaml).liveMigrationConfiguration();
+        assertThat(liveMigrationConfiguration).isNotNull();
+
+        assertThat(liveMigrationConfiguration.directIoStreamingEnabled()).isFalse();
+        assertThat(liveMigrationConfiguration.directIoChunkSizeBytes()).isEqualTo(1024 * 1024);
+    }
+
+    @Test
+    void testLiveMigrationDirectIoStreamingCanBeDisabledExplicitly() throws IOException
+    {
+        String yaml = "live_migration:\n" +
+                      "  max_concurrent_file_requests: 20\n" +
+                      "  direct_io_streaming_enabled: false\n" +
+                      "  direct_io_chunk_size_bytes: 4096";
+        LiveMigrationConfiguration liveMigrationConfiguration =
+        SidecarConfigurationImpl.fromYamlString(yaml).liveMigrationConfiguration();
+
+        assertThat(liveMigrationConfiguration.directIoStreamingEnabled()).isFalse();
+        assertThat(liveMigrationConfiguration.directIoChunkSizeBytes()).isEqualTo(4096);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = { 0, -1 })
+    void testInvalidLiveMigrationDirectIoChunkSize(int chunkSize)
+    {
+        String yaml = "live_migration:\n" +
+                      "  max_concurrent_file_requests: 20\n" +
+                      "  direct_io_chunk_size_bytes: " + chunkSize;
+        assertThatExceptionOfType(JsonMappingException.class)
+        .isThrownBy(() -> SidecarConfigurationImpl.fromYamlString(yaml))
+        .withRootCauseInstanceOf(IllegalArgumentException.class)
+        .withMessageContaining("Invalid direct_io_chunk_size_bytes " + chunkSize + ". It must be >= 1");
     }
 
     @Test
