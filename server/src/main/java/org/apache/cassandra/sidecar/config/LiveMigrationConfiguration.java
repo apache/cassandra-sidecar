@@ -54,4 +54,22 @@ public interface LiveMigrationConfiguration
      * from rogue clients.
      */
     int maxConcurrentFileRequests();
+
+    /**
+     * Whether Direct I/O streaming is enabled for live migration file downloads.
+     * This only applies to full file downloads. Range requests always fall back to the standard streaming path.
+     * Using Direct I/O helps to avoid polluting the OS page cache.
+     *
+     * @return {@code true} if Direct I/O streaming is enabled, {@code false} otherwise (default)
+     */
+    boolean directIoStreamingEnabled();
+
+    /**
+     * The chunk size, in bytes, used when streaming files with Direct I/O.
+     * The value is rounded up to a multiple of the underlying storage block size.
+     * Only relevant when {@link #directIoStreamingEnabled()} is {@code true}.
+     *
+     * @return the Direct I/O streaming chunk size in bytes
+     */
+    int directIoChunkSizeBytes();
 }

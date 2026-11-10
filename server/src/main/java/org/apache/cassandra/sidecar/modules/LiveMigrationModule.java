@@ -40,6 +40,7 @@ import org.apache.cassandra.sidecar.handlers.livemigration.LiveMigrationConcurre
 import org.apache.cassandra.sidecar.handlers.livemigration.LiveMigrationCreateDataCopyTaskHandler;
 import org.apache.cassandra.sidecar.handlers.livemigration.LiveMigrationCreateFilesVerificationTaskHandler;
 import org.apache.cassandra.sidecar.handlers.livemigration.LiveMigrationDigestHandlerWrapper;
+import org.apache.cassandra.sidecar.handlers.livemigration.LiveMigrationDirectFileStreamHandler;
 import org.apache.cassandra.sidecar.handlers.livemigration.LiveMigrationFileResolveHandler;
 import org.apache.cassandra.sidecar.handlers.livemigration.LiveMigrationGetAllDataCopyTasksHandler;
 import org.apache.cassandra.sidecar.handlers.livemigration.LiveMigrationGetAllFilesVerificationTasksHandler;
@@ -222,6 +223,7 @@ public class LiveMigrationModule extends AbstractModule
                                       LiveMigrationApiEnableDisableHandler liveMigrationApiEnableDisableHandler,
                                       LiveMigrationConcurrencyLimitHandler concurrencyLimitHandler,
                                       LiveMigrationFileResolveHandler liveMigrationFileResolveHandler,
+                                      LiveMigrationDirectFileStreamHandler directFileStreamHandler,
                                       FileStreamHandler fileStreamHandler,
                                       LiveMigrationDigestHandlerWrapper liveMigrationDigestHandlerWrapper)
     {
@@ -231,6 +233,7 @@ public class LiveMigrationModule extends AbstractModule
                       .handler(concurrencyLimitHandler)
                       .handler(liveMigrationFileResolveHandler)
                       .handler(liveMigrationDigestHandlerWrapper)
+                      .handler(directFileStreamHandler)
                       .handler(fileStreamHandler)
                       .build();
     }

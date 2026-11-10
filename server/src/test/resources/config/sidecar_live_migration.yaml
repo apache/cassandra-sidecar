@@ -212,3 +212,5 @@ live_migration:
   migration_map:
     localhost1: localhost4
   max_concurrent_file_requests: 20
+  direct_io_streaming_enabled: true
+  direct_io_chunk_size_bytes: 131072
