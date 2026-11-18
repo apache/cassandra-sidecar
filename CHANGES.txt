@@ -1,5 +1,6 @@
 0.5.0
 -----
+ * Create rolling restart operational job (CASSSIDECAR-381)
  * Add a per-node restart job and a replica-aware ring health check (CASSSIDECAR-514)
  * Prevent path traversal via restore slice storage key (CASSSIDECAR-517)
  * Add support for creation and coordination of local Sidecar jobs (CASSSIDECAR-378)
