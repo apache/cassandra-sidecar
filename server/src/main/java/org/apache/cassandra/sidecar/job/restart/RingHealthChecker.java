@@ -24,6 +24,9 @@ import org.apache.cassandra.sidecar.common.response.RingResponse;
 
 /**
  * Pluggable health check strategy for determining whether it is safe to take down a Cassandra node.
+ *
+ * <p>A check reads one ring snapshot, so it only sees nodes that are already down. It does not flag nodes
+ * that are taken down at the same time. Callers must not take down potential co-replicas concurrently.
  */
 public interface RingHealthChecker
 {

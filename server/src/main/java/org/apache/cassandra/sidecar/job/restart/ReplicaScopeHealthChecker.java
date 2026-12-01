@@ -42,6 +42,11 @@ public class ReplicaScopeHealthChecker implements RingHealthChecker
         this.strategyAnalyzer = strategyAnalyzer;
     }
 
+    /**
+     * Intended to keep {@code LOCAL_QUORUM} available in the local datacenter. Unless the replica scope is
+     * {@link ReplicaScope#CLUSTER}, only the local datacenter is checked, so {@code QUORUM} and {@code EACH_QUORUM}
+     * can fail if another datacenter has already lost its local quorum.
+     */
     @Override
     public boolean isHealthy(RingResponse ring, UUID localNodeId)
     {
