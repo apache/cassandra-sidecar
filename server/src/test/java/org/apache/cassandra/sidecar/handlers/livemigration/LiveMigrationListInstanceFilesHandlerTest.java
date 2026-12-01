@@ -361,6 +361,31 @@ class LiveMigrationListInstanceFilesHandlerTest
               });
     }
 
+    @Test
+    public void testApiWithInvalidFilesToExcludeGlob(VertxTestContext context) throws IOException
+    {
+        // Data directory must exist, otherwise exclusion patterns are never compiled
+        createFile("dummy", dataDirs.get(0), "ks1/table1/mf-kb-data.db");
+
+        LiveMigrationConfiguration liveMigrationConfig = injector.getInstance(SidecarConfiguration.class)
+                                                                 .liveMigrationConfiguration();
+        when(liveMigrationConfig.migrationMap()).thenReturn(Map.of(FIRST_INSTANCE_IP, SECOND_INSTANCE_IP));
+        when(liveMigrationConfig.filesToExclude()).thenReturn(Collections.singleton("glob:[unclosed"));
+
+        WebClient client = WebClient.create(vertx);
+        client.get(server.actualPort(), "127.0.0.1", LIVE_MIGRATION_FILES_ROUTE)
+              .timeout(TimeUnit.SECONDS.toMillis(10))
+              .as(BodyCodec.buffer())
+              .send(resp -> context.verify(() -> {
+                  // Request must complete (not hang) with a server error
+                  assertThat(resp.succeeded()).isTrue();
+                  assertThat(resp.result().statusCode()).isEqualTo(HttpResponseStatus.INTERNAL_SERVER_ERROR.code());
+
+                  client.close();
+                  context.completeNow();
+              }));
+    }
+
     private static class ListInstanceFilesHandlerTestModule extends AbstractModule
     {
 

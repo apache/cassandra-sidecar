@@ -279,6 +279,41 @@ class LiveMigrationFilesVerificationTaskTest
     }
 
     @Test
+    public void testListingLocalFilesFailsWithInvalidExclusionPattern(@TempDir Path tempDir) throws IOException, InterruptedException
+    {
+        LiveMigrationFilesVerificationRequest request = new LiveMigrationFilesVerificationRequest(20, "XXHash32");
+        Injector injector = getInjector();
+        InstanceMetadata instanceMetadata = InstanceMetadataTestUtil.getInstanceMetadata(DESTINATION, 2, tempDir);
+
+        long lastModifiedTime = System.currentTimeMillis();
+        List<TestFile> files = getTestFiles(lastModifiedTime);
+        // Also creates the files locally
+        mockListInstanceFilesResponse(injector, files);
+        mockSourceFileDigestResponse(injector, request, files, instanceMetadata);
+
+        // Invalid exclusion pattern; it only fails when compiled at runtime
+        LiveMigrationConfiguration liveMigrationConfig = mock(LiveMigrationConfiguration.class);
+        when(liveMigrationConfig.filesToExclude()).thenReturn(Set.of("glob:[unclosed"));
+        when(liveMigrationConfig.directoriesToExclude()).thenReturn(Set.of());
+        when(liveMigrationConfig.migrationMap()).thenReturn(Map.of(SOURCE, DESTINATION));
+
+        LiveMigrationFilesVerificationTask verificationTask =
+        createVerificationTask(injector, request, instanceMetadata, liveMigrationConfig);
+        verificationTask.start();
+
+        Future<Void> completionFuture = verificationTask.future();
+        awaitForFuture(completionFuture);
+        assertThat(completionFuture.isComplete()).isTrue();
+        assertThat(completionFuture.failed()).isTrue();
+        LiveMigrationFilesVerificationResponse response = verificationTask.getResponse();
+        assertThat(response).isNotNull();
+        assertThat(State.valueOf(response.state())).isEqualTo(State.FAILED);
+        assertThat(response.isVerificationSuccessful()).isFalse();
+        assertThat(response.metadataMatched()).isEqualTo(0);
+        assertThat(response.filesMatched()).isEqualTo(0);
+    }
+
+    @Test
     public void testFileDigestCallToSourceFailed(@TempDir Path tempDir) throws IOException, InterruptedException
     {
         LiveMigrationFilesVerificationRequest request = new LiveMigrationFilesVerificationRequest(20, "XXHash32");
@@ -901,6 +936,14 @@ class LiveMigrationFilesVerificationTaskTest
                                                                       LiveMigrationFilesVerificationRequest request,
                                                                       InstanceMetadata instanceMetadata)
     {
+        return createVerificationTask(injector, request, instanceMetadata, getLiveMigrationConfig());
+    }
+
+    private LiveMigrationFilesVerificationTask createVerificationTask(Injector injector,
+                                                                      LiveMigrationFilesVerificationRequest request,
+                                                                      InstanceMetadata instanceMetadata,
+                                                                      LiveMigrationConfiguration liveMigrationConfig)
+    {
         ServiceConfigurationImpl serviceConfiguration = new ServiceConfigurationImpl();
         Vertx vertx = injector.getInstance(Vertx.class);
         DigestVerifierFactory digestVerifierFactory = spy(injector.getInstance(DigestVerifierFactory.class));
@@ -911,7 +954,7 @@ class LiveMigrationFilesVerificationTaskTest
                                                  .source(LiveMigrationFilesVerificationTaskTest.SOURCE)
                                                  .port(9043)
                                                  .executorPools(new ExecutorPools(vertx, serviceConfiguration))
-                                                 .liveMigrationConfiguration(getLiveMigrationConfig())
+                                                 .liveMigrationConfiguration(liveMigrationConfig)
                                                  .request(request)
                                                  .instanceMetadata(instanceMetadata)
                                                  .sidecarClient(sidecarClient)
