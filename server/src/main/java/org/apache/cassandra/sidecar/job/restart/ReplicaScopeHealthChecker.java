@@ -50,13 +50,13 @@ public class ReplicaScopeHealthChecker implements RingHealthChecker
     @Override
     public boolean isHealthy(RingResponse ring, UUID localNodeId)
     {
-        RingEntry local = findEntry(ring, localNodeId);
+        RingEntry local = RingHealthChecker.findEntry(ring, localNodeId);
         if (local == null)
         {
             LOGGER.warn("Node {} not found in ring; cannot verify it is safe to take down", localNodeId);
             return false;
         }
-        if (!isUpAndNormal(local))
+        if (!RingHealthChecker.isUpAndNormal(local))
         {
             LOGGER.warn("Local node {} is not up and normal (status={}, state={}); taking it down is unsafe",
                         localNodeId, local.status(), local.state());
@@ -78,11 +78,11 @@ public class ReplicaScopeHealthChecker implements RingHealthChecker
             {
                 continue;
             }
-            if (!isUpAndNormal(entry))
+            if (!RingHealthChecker.isUpAndNormal(entry))
             {
-                LOGGER.debug("Node {} in datacenter {} rack {} is not confirmed up and normal (status={}, state={}); "
-                             + "taking a node down is unsafe under {} scope", entry.hostId(), entry.datacenter(),
-                             entry.rack(), entry.status(), entry.state(), scope);
+                LOGGER.warn("Node {} in datacenter {} rack {} is not confirmed up and normal (status={}, state={}); "
+                            + "taking a node down is unsafe under {} scope", entry.hostId(), entry.datacenter(),
+                            entry.rack(), entry.status(), entry.state(), scope);
                 return false;
             }
         }
@@ -107,23 +107,5 @@ public class ReplicaScopeHealthChecker implements RingHealthChecker
             default:
                 throw new IllegalArgumentException("Unknown ReplicaScope: " + scope);
         }
-    }
-
-    private static boolean isUpAndNormal(RingEntry entry)
-    {
-        return "Up".equalsIgnoreCase(entry.status()) && "Normal".equalsIgnoreCase(entry.state());
-    }
-
-    private static RingEntry findEntry(RingResponse ring, UUID nodeId)
-    {
-        String id = nodeId.toString();
-        for (RingEntry entry : ring)
-        {
-            if (id.equals(entry.hostId()))
-            {
-                return entry;
-            }
-        }
-        return null;
     }
 }

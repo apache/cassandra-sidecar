@@ -21,6 +21,7 @@ package org.apache.cassandra.sidecar.job.restart;
 import java.util.UUID;
 
 import org.apache.cassandra.sidecar.common.response.RingResponse;
+import org.apache.cassandra.sidecar.common.response.data.RingEntry;
 
 /**
  * Pluggable health check strategy for determining whether it is safe to take down a Cassandra node.
@@ -38,4 +39,22 @@ public interface RingHealthChecker
      * @return true if it is safe to take down the node, false otherwise
      */
     boolean isHealthy(RingResponse ring, UUID localNodeId);
+
+    static RingEntry findEntry(RingResponse ring, UUID nodeId)
+    {
+        String id = nodeId.toString();
+        for (RingEntry entry : ring)
+        {
+            if (id.equals(entry.hostId()))
+            {
+                return entry;
+            }
+        }
+        return null;
+    }
+
+    static boolean isUpAndNormal(RingEntry entry)
+    {
+        return "Up".equalsIgnoreCase(entry.status()) && "Normal".equalsIgnoreCase(entry.state());
+    }
 }

@@ -98,7 +98,7 @@ class ReplicationStrategyAnalyzerTest
         RingResponse ring = new RingResponse();
         ring.add(ringEntry("dc1", "rackA"));
         ring.add(ringEntry("dc1", "rackB"));
-        ring.add(ringEntry("dc2", "rackA"));
+        ring.add(ringEntry("dc2", "rackZ"));
 
         ReplicationStrategyAnalyzer analyzer = analyzerWithKeyspaces(
         keyspace("app", Map.of("class", NTS, "dc1", "3")));

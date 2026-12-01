@@ -266,15 +266,8 @@ public class RestartJob extends LocalJob
                          nodeId(), operationId(), e);
             return false;
         }
-        String localId = nodeId().toString();
-        for (RingEntry entry : ring)
-        {
-            if (localId.equals(entry.hostId()))
-            {
-                return "Up".equalsIgnoreCase(entry.status()) && "Normal".equalsIgnoreCase(entry.state());
-            }
-        }
-        return false;
+        RingEntry local = RingHealthChecker.findEntry(ring, nodeId());
+        return local != null && RingHealthChecker.isUpAndNormal(local);
     }
 
     /**
