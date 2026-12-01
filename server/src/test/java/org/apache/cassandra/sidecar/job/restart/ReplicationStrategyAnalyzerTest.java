@@ -80,9 +80,9 @@ class ReplicationStrategyAnalyzerTest
     }
 
     @Test
-    void classifyReturnsRackWhenNoUserKeyspaces()
+    void classifyReturnsClusterWhenNoReplicatedKeyspaces()
     {
-        assertThat(ReplicationStrategyAnalyzer.classify(3, "dc1", List.of())).isEqualTo(ReplicaScope.RACK);
+        assertThat(ReplicationStrategyAnalyzer.classify(3, "dc1", List.of())).isEqualTo(ReplicaScope.CLUSTER);
     }
 
     @Test

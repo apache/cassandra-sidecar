@@ -121,6 +121,10 @@ public class ReplicationStrategyAnalyzer
      */
     static ReplicaScope classify(int numRacks, String datacenter, List<Map<String, String>> replications)
     {
+        if (replications.isEmpty())
+        {
+            return ReplicaScope.CLUSTER;
+        }
         int maxNtsReplicationFactor = 0;
         for (Map<String, String> replication : replications)
         {
