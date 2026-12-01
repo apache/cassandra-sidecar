@@ -161,6 +161,38 @@ class LiveMigrationFileDownloaderTest
     }
 
     @Test
+    void testDownloadFailsWithInvalidExclusionPattern(@TempDir Path tempDir) throws InterruptedException, IOException
+    {
+        String storageDir = tempDir.resolve("testDownloadFailsWithInvalidExclusionPattern").toAbsolutePath().toString();
+        List<String> dataDirs = getDataDirList(storageDir);
+        int fileSize = 64;
+        long lastModifiedTime = System.currentTimeMillis();
+        // Local file that is not present on the source; would be deleted if cleanup were to proceed
+        TestFile localOnlyFile = new TestFile(DATA_FILE_DIR, 0, "ks1/t1/local-only.db", fileSize, lastModifiedTime);
+        prepareDataHomeDir(storageDir, List.of(localOnlyFile));
+
+        List<TestFile> sourceFiles = List.of(new TestFile(DATA_FILE_DIR, 0, "ks1/t1/data.db", fileSize, lastModifiedTime));
+
+        // Invalid exclusion pattern; it only fails when compiled at runtime
+        Injector injector = getInjectorWithExcludedFiles(Set.of("glob:[unclosed"), Set.of());
+        SidecarClient sidecarClient = injector.getInstance(SidecarClient.class);
+        when(sidecarClient.liveMigrationListInstanceFilesAsync(eq(new SidecarInstanceImpl(SOURCE, PORT))))
+        .thenReturn(CompletableFuture.completedFuture(getInstanceFilesListResponse(sourceFiles)));
+
+        Consumer<OperationStatus> statusUpdater = mock(Consumer.class);
+        LiveMigrationFileDownloader downloaderSpy =
+        getDownloaderSpy(injector, dummyRequest100pThreshold, 0, statusUpdater, storageDir, dataDirs);
+
+        Future<OperationStatus> statusFuture = downloaderSpy.downloadFiles();
+        awaitForFuture(statusFuture);
+
+        assertThat(statusFuture.isComplete()).isTrue();
+        assertThat(statusFuture.result().state()).isEqualTo(OperationStatus.State.FAILED);
+        assertFileExists(localOnlyFile.getFilePath(storageDir), fileSize);
+        verify(downloaderSpy, times(0)).shortlistDownloadFiles(any(InstanceFilesListResponse.class), anyDouble());
+    }
+
+    @Test
     void testDownloadSuccessCriteriaMeets(@TempDir Path tmpDir) throws InterruptedException, IOException
     {
         String storageDir = tmpDir.resolve("testDownloadSuccessCriteriaMeets").toAbsolutePath().toString();
