@@ -37,6 +37,7 @@ import org.apache.cassandra.sidecar.common.server.utils.SecondBoundConfiguration
 import org.apache.cassandra.sidecar.exceptions.LifecycleTaskConflictException;
 import org.apache.cassandra.sidecar.job.LocalJob;
 import org.apache.cassandra.sidecar.lifecycle.LifecycleManager;
+import org.apache.cassandra.sidecar.utils.TimeProvider;
 import org.jetbrains.annotations.VisibleForTesting;
 
 /**
@@ -58,6 +59,7 @@ public class RestartJob extends LocalJob
     // Bounds a single node lifecycle state transition (stop or start)
     private final SecondBoundConfiguration nodeStateTransitionTimeout;
     private final Supplier<RingResponse> ringSupplier;
+    private final TimeProvider timeProvider;
     private long healthCheckPollIntervalMs = DEFAULT_HEALTH_CHECK_POLL_INTERVAL_MS;
     private long lifecyclePollIntervalMs = DEFAULT_LIFECYCLE_POLL_INTERVAL_MS;
 
@@ -67,7 +69,8 @@ public class RestartJob extends LocalJob
                       int nodeRestartRetryAttempts,
                       SecondBoundConfiguration cassandraHealthTimeout,
                       SecondBoundConfiguration nodeStateTransitionTimeout,
-                      Supplier<RingResponse> ringSupplier)
+                      Supplier<RingResponse> ringSupplier,
+                      TimeProvider timeProvider)
     {
         super(operationId, nodeId, instanceHost, operationType);
         this.lifecycleManager = lifecycleManager;
@@ -76,6 +79,7 @@ public class RestartJob extends LocalJob
         this.cassandraHealthTimeout = cassandraHealthTimeout;
         this.nodeStateTransitionTimeout = nodeStateTransitionTimeout;
         this.ringSupplier = ringSupplier;
+        this.timeProvider = timeProvider;
     }
 
     @VisibleForTesting
@@ -168,8 +172,8 @@ public class RestartJob extends LocalJob
     @Override
     public Future<Void> onJobFailed()
     {
-        long deadline = System.currentTimeMillis() + nodeStateTransitionTimeout.toMillis();
-        while (System.currentTimeMillis() < deadline)
+        long startNanos = timeProvider.nanoTime();
+        while (hasTimeLeft(startNanos, nodeStateTransitionTimeout))
         {
             try
             {
@@ -213,8 +217,8 @@ public class RestartJob extends LocalJob
 
     private boolean waitForRingHealth()
     {
-        long deadline = System.currentTimeMillis() + cassandraHealthTimeout.toMillis();
-        while (System.currentTimeMillis() < deadline)
+        long startNanos = timeProvider.nanoTime();
+        while (hasTimeLeft(startNanos, cassandraHealthTimeout))
         {
             throwIfCancelled();
             try
@@ -288,10 +292,10 @@ public class RestartJob extends LocalJob
         LOGGER.info("{} Cassandra on node {}. operationId={}",
                     desiredState.isRunning() ? "Starting" : "Stopping", nodeId(), operationId());
 
-        long deadline = System.currentTimeMillis() + nodeStateTransitionTimeout.toMillis();
+        long startNanos = timeProvider.nanoTime();
         boolean transitionRequested = false;
 
-        while (System.currentTimeMillis() < deadline)
+        while (hasTimeLeft(startNanos, nodeStateTransitionTimeout))
         {
             // Cancel only if node state was not updated yet. If a stop or a start was already
             // requested, finish it and bring the node back up
@@ -345,6 +349,11 @@ public class RestartJob extends LocalJob
     private long retryBackoffMillis(int attempt)
     {
         return RETRY_BASE_DELAY_MS * attempt + ThreadLocalRandom.current().nextLong(RETRY_JITTER_MS);
+    }
+
+    private boolean hasTimeLeft(long startNanos, SecondBoundConfiguration timeout)
+    {
+        return timeProvider.nanoTime() - startNanos < TimeUnit.MILLISECONDS.toNanos(timeout.toMillis());
     }
 
     private void throwIfCancelled()

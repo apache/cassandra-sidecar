@@ -37,6 +37,7 @@ import org.apache.cassandra.sidecar.common.response.data.RingEntry;
 import org.apache.cassandra.sidecar.common.server.utils.SecondBoundConfiguration;
 import org.apache.cassandra.sidecar.exceptions.LifecycleTaskConflictException;
 import org.apache.cassandra.sidecar.lifecycle.LifecycleManager;
+import org.apache.cassandra.sidecar.utils.TimeProvider;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -399,7 +400,7 @@ class RestartJobTest
         RestartJob job = new RestartJob(UUID.randomUUID(), nodeId, INSTANCE_HOST, OperationType.RESTART,
                                         lifecycleManager, healthChecker,
                                         retryAttempts, HEALTH_TIMEOUT, TRANSITION_TIMEOUT,
-                                        () -> ringSupplier.get());
+                                        () -> ringSupplier.get(), TimeProvider.DEFAULT_TIME_PROVIDER);
         job.setPollIntervalsForTesting(10, 10);
         return job;
     }
