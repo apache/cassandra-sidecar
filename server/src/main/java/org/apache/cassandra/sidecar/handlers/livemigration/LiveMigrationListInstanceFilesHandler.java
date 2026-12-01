@@ -18,7 +18,6 @@
 
 package org.apache.cassandra.sidecar.handlers.livemigration;
 
-import java.io.IOException;
 import java.util.Set;
 
 import org.slf4j.Logger;
@@ -80,18 +79,13 @@ public class LiveMigrationListInstanceFilesHandler extends AbstractHandler<Void>
 
         CassandraInstanceFiles filesList = new CassandraInstanceFilesImpl(instanceMetadata,
                                                                           sidecarConfiguration.liveMigrationConfiguration());
-        executorPools.service().runBlocking(() -> {
-            try
-            {
 
-                context.json(new InstanceFilesListResponse(filesList.files()));
-            }
-            catch (IOException e)
-            {
-                LOGGER.error("Could not fetch instance files information.", e);
-                context.fail(wrapHttpException(HttpResponseStatus.INTERNAL_SERVER_ERROR, e.getMessage(), e));
-            }
-        });
+        executorPools.service()
+                     .runBlocking(() -> context.json(new InstanceFilesListResponse(filesList.files())))
+                     .onFailure(e -> {
+                         LOGGER.error("Could not fetch instance files information.", e);
+                         context.fail(wrapHttpException(HttpResponseStatus.INTERNAL_SERVER_ERROR, e.getMessage(), e));
+                     });
     }
 
     @Override
