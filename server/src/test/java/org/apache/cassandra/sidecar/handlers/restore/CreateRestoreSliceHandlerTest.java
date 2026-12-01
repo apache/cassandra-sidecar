@@ -162,6 +162,33 @@ class CreateRestoreSliceHandlerTest extends BaseRestoreJobTests
         }
     }
 
+    @Test
+    void testPathTraversalKeyRejectedForSidecarManagedJob(VertxTestContext context)
+    {
+        mockLookupRestoreJob(jobId -> RestoreJobTest.createTestingJob(jobId, RestoreJobStatus.CREATED, ConsistencyLevel.QUORUM));
+        mockCreateRestoreSlice(slice -> {
+            context.failNow(new AssertionError("The slice with an invalid key must not be persisted"));
+            return slice;
+        });
+        sendCreateRestoreSliceRequestAndVerify("ks", TEST_JOB_ID, dummyWithKey("../x"), context,
+                                               HttpResponseStatus.BAD_REQUEST);
+    }
+
+    @Test
+    void testPathTraversalKeyRejectedForSparkManagedJob(VertxTestContext context)
+    {
+        mockLookupRestoreJob(RestoreJobTest::createNewTestingJob);
+        mockSubmitRestoreSlice(x -> RestoreJobProgressTracker.Status.CREATED);
+        sendCreateRestoreSliceRequestAndVerify("ks", TEST_JOB_ID, dummyWithKey("/etc/x"), context,
+                                               HttpResponseStatus.BAD_REQUEST);
+    }
+
+    private CreateSliceRequestPayload dummyWithKey(String key)
+    {
+        return new CreateSliceRequestPayload("1", 5, "bucket", key, "checksum",
+                                             BigInteger.ONE, BigInteger.valueOf(2), 123L, 234L);
+    }
+
     private CreateSliceRequestPayload dummy()
     {
         return new CreateSliceRequestPayload("1", 5, "bucket", "key", "checksum",

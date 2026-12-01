@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
@@ -163,6 +164,22 @@ public class RestoreJobUtil
                     throw new RuntimeException(e);
                 }
             });
+        }
+    }
+
+    /**
+     * Ensures that the slice key, which is client-supplied, stays within the directory that the slice object is staged
+     * in, i.e. the normalized key is a non-empty relative path that does not climb out of its parent with "..".
+     *
+     * @param sliceKey the key of the slice
+     * @throws IllegalArgumentException when the key is absolute, empty, or escapes the directory it is resolved against
+     */
+    public static void ensureSliceKeyIsContained(String sliceKey)
+    {
+        Path key = Paths.get(sliceKey).normalize();
+        if (key.isAbsolute() || key.startsWith("..") || key.toString().isEmpty())
+        {
+            throw new IllegalArgumentException("Invalid slice key: " + sliceKey);
         }
     }
 
