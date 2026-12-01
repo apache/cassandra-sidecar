@@ -19,8 +19,10 @@
 package org.apache.cassandra.sidecar.job.restart;
 
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -235,6 +237,66 @@ class RestartJobTest
         assertThat(job.status()).isEqualTo(OperationalJobStatus.SUCCEEDED);
         assertThat(failedReads.get()).isEqualTo(3);
         verify(lifecycleManager, times(1)).updateDesiredState(INSTANCE_HOST, CassandraState.RUNNING);
+    }
+
+    @Test
+    void testSlowStartIsResumedOnRetryWithoutStoppingTheNodeAgain() throws Exception
+    {
+        when(healthChecker.isHealthy(any(), eq(nodeId))).thenReturn(true);
+        stubLifecycle(CassandraState.RUNNING);
+        AtomicInteger startRequests = new AtomicInteger();
+        when(lifecycleManager.updateDesiredState(eq(INSTANCE_HOST), eq(CassandraState.RUNNING)))
+        .thenAnswer(inv -> {
+            converge(CassandraState.RUNNING);
+            startRequests.incrementAndGet();
+            return info();
+        });
+        ringSupplier = () -> ring(startRequests.get() >= 2 ? "Up" : "Down");
+
+        RestartJob job = createJob();
+        job.execute();
+
+        assertThat(job.status()).isEqualTo(OperationalJobStatus.SUCCEEDED);
+        verify(lifecycleManager, times(1)).updateDesiredState(INSTANCE_HOST, CassandraState.STOPPED);
+        verify(healthChecker, times(1)).isHealthy(any(), eq(nodeId));
+    }
+
+    @Test
+    void testStopStillInProgressOnRetryIsAwaitedBeforeStarting() throws Exception
+    {
+        when(healthChecker.isHealthy(any(), eq(nodeId))).thenReturn(true);
+        stubLifecycle(CassandraState.RUNNING);
+        AtomicLong stopRequestedAtNanos = new AtomicLong();
+        AtomicInteger readsAfterFirstAttempt = new AtomicInteger();
+        AtomicBoolean stopCompleted = new AtomicBoolean();
+        when(lifecycleManager.updateDesiredState(eq(INSTANCE_HOST), eq(CassandraState.STOPPED)))
+        .thenAnswer(inv -> {
+            if (!stopRequestedAtNanos.compareAndSet(0, System.nanoTime()) && !stopCompleted.get())
+            {
+                throw new LifecycleTaskConflictException("Task already in progress for this host.");
+            }
+            desiredState.set(CassandraState.STOPPED);
+            return info();
+        });
+        when(lifecycleManager.getLifecycleInfo(INSTANCE_HOST)).thenAnswer(inv -> {
+            long requestedAt = stopRequestedAtNanos.get();
+            boolean firstAttemptTimedOut = requestedAt != 0
+                                           && System.nanoTime() - requestedAt > TimeUnit.MILLISECONDS.toNanos(2500);
+            if (firstAttemptTimedOut && !stopCompleted.get() && readsAfterFirstAttempt.incrementAndGet() >= 3)
+            {
+                currentState.set(CassandraState.STOPPED);
+                stopCompleted.set(true);
+            }
+            return info();
+        });
+
+        RestartJob job = createJob();
+        job.execute();
+
+        assertThat(job.status()).isEqualTo(OperationalJobStatus.SUCCEEDED);
+        verify(lifecycleManager, times(1)).updateDesiredState(INSTANCE_HOST, CassandraState.STOPPED);
+        verify(healthChecker, times(1)).isHealthy(any(), eq(nodeId));
+        assertThat(currentState.get()).isEqualTo(CassandraState.RUNNING);
     }
 
     @Test

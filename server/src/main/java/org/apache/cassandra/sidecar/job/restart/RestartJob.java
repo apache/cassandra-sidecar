@@ -60,6 +60,7 @@ public class RestartJob extends LocalJob
     private final SecondBoundConfiguration nodeStateTransitionTimeout;
     private final Supplier<RingResponse> ringSupplier;
     private final TimeProvider timeProvider;
+    private boolean startRequested;
     private long healthCheckPollIntervalMs = DEFAULT_HEALTH_CHECK_POLL_INTERVAL_MS;
     private long lifecyclePollIntervalMs = DEFAULT_LIFECYCLE_POLL_INTERVAL_MS;
 
@@ -137,7 +138,22 @@ public class RestartJob extends LocalJob
      */
     private boolean attemptRestart()
     {
-        if (isNodeRunning())
+        if (startRequested)
+        {
+            LOGGER.info("Resuming the start of node {} requested by an earlier attempt. operationId={}",
+                        nodeId(), operationId());
+        }
+        else if (isStopInProgress())
+        {
+            LOGGER.info("Stop of node {} requested by an earlier attempt is still in progress. Waiting for it to "
+                        + "converge. operationId={}", nodeId(), operationId());
+            if (!updateLifecycleStateAndWait(CassandraState.STOPPED, false))
+            {
+                LOGGER.warn("Stop did not converge within the timeout. operationId={}", operationId());
+                return false;
+            }
+        }
+        else if (isNodeRunning())
         {
             if (!waitForRingHealth())
             {
@@ -158,6 +174,7 @@ public class RestartJob extends LocalJob
                         nodeId(), operationId());
         }
 
+        startRequested = true;
         if (!updateLifecycleStateAndWait(CassandraState.RUNNING))
         {
             LOGGER.warn("Start did not converge within the timeout. operationId={}", operationId());
@@ -237,6 +254,21 @@ public class RestartJob extends LocalJob
         return false;
     }
 
+    private boolean isStopInProgress()
+    {
+        try
+        {
+            LifecycleInfoResponse info = lifecycleManager.getLifecycleInfo(instanceHost());
+            return info.desiredState() == CassandraState.STOPPED && info.status() == OperationStatus.CONVERGING;
+        }
+        catch (Exception e)
+        {
+            LOGGER.warn("Could not determine whether a stop is in progress for node {}, assuming it is not. operationId={}",
+                        nodeId(), operationId(), e);
+            return false;
+        }
+    }
+
     /**
      * @return whether the local Cassandra node is currently running. On any error determining the state,
      * conservatively assumes the node is running so that ring health is still checked before a stop.
@@ -289,27 +321,32 @@ public class RestartJob extends LocalJob
      */
     private boolean updateLifecycleStateAndWait(CassandraState desiredState)
     {
+        return updateLifecycleStateAndWait(desiredState, true);
+    }
+
+    private boolean updateLifecycleStateAndWait(CassandraState desiredState, boolean requestTransition)
+    {
         LOGGER.info("{} Cassandra on node {}. operationId={}",
                     desiredState.isRunning() ? "Starting" : "Stopping", nodeId(), operationId());
 
         long startNanos = timeProvider.nanoTime();
-        boolean transitionRequested = false;
+        boolean requestPending = requestTransition;
 
         while (hasTimeLeft(startNanos, nodeStateTransitionTimeout))
         {
             // Cancel only if node state was not updated yet. If a stop or a start was already
             // requested, finish it and bring the node back up
-            if (desiredState == CassandraState.STOPPED && !transitionRequested && isCancelled())
+            if (desiredState == CassandraState.STOPPED && requestPending && isCancelled())
             {
                 throw new RestartFailedException("Restart cancelled before node " + nodeId()
                                                  + " was stopped; leaving node RUNNING. operationId=" + operationId());
             }
-            if (!transitionRequested)
+            if (requestPending)
             {
                 try
                 {
                     lifecycleManager.updateDesiredState(instanceHost(), desiredState);
-                    transitionRequested = true;
+                    requestPending = false;
                 }
                 catch (LifecycleTaskConflictException e)
                 {
