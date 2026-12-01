@@ -197,7 +197,14 @@ public class RestartJob extends LocalJob
                 return Future.succeededFuture();
             }
 
-            sleep(lifecyclePollIntervalMs);
+            try
+            {
+                sleep(lifecyclePollIntervalMs);
+            }
+            catch (RestartFailedException e)
+            {
+                return Future.failedFuture(e);
+            }
         }
         LOGGER.warn("Gave up starting node {} during onJobFailed recovery after {}; the node may still be down. "
                     + "operationId={}", nodeId(), nodeStateTransitionTimeout, operationId());

@@ -28,6 +28,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Function;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -467,9 +468,11 @@ public class StorageBackedLocalJobCoordinator implements LocalJobCoordinator, Pe
      */
     private void recoverFailedNode(LocalJob localJob, UUID operationId, UUID hostId)
     {
-        localJob.onJobFailed()
-                .onFailure(e -> LOGGER.error("onJobFailed recovery failed for node {}. operationId={}",
-                                             hostId, operationId, e));
+        executorPools.internal()
+                     .executeBlocking(localJob::onJobFailed, false)
+                     .compose(Function.identity())
+                     .onFailure(e -> LOGGER.error("onJobFailed recovery failed for node {}. operationId={}",
+                                                  hostId, operationId, e));
     }
 
     private long resolveNodeExecutionTimeoutMs(OperationType operationType)
