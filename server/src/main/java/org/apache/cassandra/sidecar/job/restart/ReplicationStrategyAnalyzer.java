@@ -85,7 +85,9 @@ public class ReplicationStrategyAnalyzer
                     replications.add(replication);
                 }
             }
-            return classify(numRacks, datacenter, replications);
+            ReplicaScope scope = classify(numRacks, datacenter, replications);
+            LOGGER.info("Replica scope for datacenter {} is {}", datacenter, scope);
+            return scope;
         }
         catch (Exception e)
         {
@@ -114,7 +116,7 @@ public class ReplicationStrategyAnalyzer
      * @param numRacks     number of racks in the datacenter
      * @param datacenter   the datacenter being operated on
      * @param replications replication strategies (as returned by {@code KeyspaceMetadata.getReplication()}) of every
-     *                     non-system keyspace
+     *                     keyspace, except virtual keyspaces and keyspaces that use LocalStrategy
      * @return the replica scope
      */
     static ReplicaScope classify(int numRacks, String datacenter, List<Map<String, String>> replications)
