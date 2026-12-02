@@ -117,6 +117,9 @@ public class CreateRestoreSliceHandler extends AbstractHandler<CreateSliceReques
             RestoreSlice slice = sliceAndJob.restoreSlice;
             RestoreJob job = sliceAndJob.restoreJob;
 
+            // reject the invalid key before persisting or submitting; IllegalArgumentException is mapped to 400
+            RestoreJobUtil.ensureSliceKeyIsContained(slice.key());
+
             if (job.isManagedBySidecar())
             {
                 createSliceForSidecarManagedJob(context, slice);

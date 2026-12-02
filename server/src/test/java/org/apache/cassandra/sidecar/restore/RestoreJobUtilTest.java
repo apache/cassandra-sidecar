@@ -92,4 +92,24 @@ class RestoreJobUtilTest
                                                              + "-invalid-uuid"))
         .isEqualTo(-1);
     }
+
+    @Test
+    void testRegularSliceKeyAccepted()
+    {
+        RestoreJobUtil.ensureSliceKeyIsContained("a/b/object");
+        RestoreJobUtil.ensureSliceKeyIsContained("a/../b/object");
+        RestoreJobUtil.ensureSliceKeyIsContained("a..b/c...d");
+    }
+
+    @Test
+    void testSliceKeyEscapingDirectoryRejected()
+    {
+        for (String key : new String[]{ "../x", "../../etc/x", "a/../../x", "../upload-id/x", "/etc/x", "..", ".", "" })
+        {
+            assertThatThrownBy(() -> RestoreJobUtil.ensureSliceKeyIsContained(key))
+            .describedAs(key)
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasMessageContaining("Invalid slice key");
+        }
+    }
 }
