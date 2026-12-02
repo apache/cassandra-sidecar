@@ -97,6 +97,28 @@ abstract class CassandraInputValidatorTest
     }
 
     @ParameterizedTest(name = "[{0}]")
+    @ValueSource(strings = { "system_schema",
+                             "system_traces",
+                             "system_distributed",
+                             "system",
+                             "system_auth",
+                             "system_views",
+                             "system_virtual_schema" })
+    void testKeyspaceNameFormatAllowsForbiddenKeyspace(String keyspace)
+    {
+        assertThat(instance.validateKeyspaceNameFormat(keyspace).name()).isEqualTo(keyspace);
+    }
+
+    @ParameterizedTest(name = "[{0}]")
+    @ValueSource(strings = { "test keyspace", "_cycling", "dash-is-not-allowed", "\"", "\"inv@lid_chars\"", "8a" })
+    void failsWithInvalidKeyspaceNameFormat(String keyspace)
+    {
+        assertThatExceptionOfType(CassandraInputException.class)
+        .isThrownBy(() -> instance.validateKeyspaceNameFormat(keyspace))
+        .withMessage("Invalid characters in keyspace: " + keyspace);
+    }
+
+    @ParameterizedTest(name = "[{0}]")
     @ValueSource(strings = { "test-file-name.db", "test_file_name.json", "testFileName.cql", "t_TOC.txt", "crcfile.crc32" })
     void testValidateFileName_validFileNames_expectNoException(String componentName)
     {

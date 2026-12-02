@@ -107,6 +107,24 @@ public interface StorageOperations
     }
 
     /**
+     * Rewrite the sstables that are not on the current version to the current version, i.e. nodetool upgradesstables.
+     *
+     * @param keyspace            keyspace of the tables to upgrade
+     * @param includeAllSSTables  when {@code true}, upgrade even sstables already on the current version (nodetool -a)
+     * @param maxSSTableTimestamp upgrade only sstables created at or before this time in epoch milliseconds
+     *                            (nodetool -t); {@code null} applies no limit
+     * @param jobs                number of sstables to upgrade simultaneously; 0 uses all available compaction threads
+     * @param tables              tables to upgrade; empty or {@code null} upgrades all tables in the keyspace
+     * @return status code. 0: success; 1: aborted; 2: unable to cancel
+     * @throws IOException          i/o exception during upgrade
+     * @throws ExecutionException   it does not really throw but declared in MBean
+     * @throws InterruptedException it does not really throw but declared in MBean
+     */
+    int upgradeSSTables(@NotNull String keyspace, boolean includeAllSSTables, @Nullable Long maxSSTableTimestamp,
+                        int jobs, @Nullable List<String> tables)
+    throws IOException, ExecutionException, InterruptedException;
+
+    /**
      * @return the operation-mode of the Cassandra instance
      */
     String operationMode();

@@ -162,6 +162,46 @@ public interface StorageJmxOperations
     int forceKeyspaceCleanup(int jobs, String keyspaceName, String... tables) throws IOException, ExecutionException, InterruptedException;
 
     /**
+     * Rewrite sstables (for the specified tables) that are not on the current version, thus upgrading them to the
+     * current version.
+     *
+     * <p>This four-argument method supports Cassandra 4.0. Cassandra 4.1 deprecates it in favor of a
+     * max-timestamp overload. Newer versions forward this call with {@code Long.MAX_VALUE}, which matches nodetool
+     * without {@code --max-timestamp}.</p>
+     *
+     * @param keyspaceName          keyspace of the tables to upgrade
+     * @param excludeCurrentVersion when {@code true}, skip sstables already on the current version
+     * @param jobs                  number of sstables to upgrade simultaneously; 0 uses all available compaction threads
+     * @param tableNames            tables to upgrade; empty upgrades all tables in the keyspace
+     * @return status code. 0: success; 1: aborted; 2: unable to cancel
+     * @throws IOException          i/o exception during upgrade
+     * @throws ExecutionException   it does not really throw but declared in MBean
+     * @throws InterruptedException it does not really throw but declared in MBean
+     */
+    int upgradeSSTables(String keyspaceName, boolean excludeCurrentVersion, int jobs, String... tableNames)
+    throws IOException, ExecutionException, InterruptedException;
+
+    /**
+     * Rewrite sstables (for the specified tables) that are not on the current version and were created at or before
+     * {@code maxSSTableTimestamp}, thus upgrading them to the current version.
+     *
+     * <p>This overload is available in Cassandra 4.1 and later.</p>
+     *
+     * @param keyspaceName          keyspace of the tables to upgrade
+     * @param excludeCurrentVersion when {@code true}, skip sstables already on the current version
+     * @param maxSSTableTimestamp   skip sstables created after this time, in epoch milliseconds
+     * @param jobs                  number of sstables to upgrade simultaneously; 0 uses all available compaction threads
+     * @param tableNames            tables to upgrade; empty upgrades all tables in the keyspace
+     * @return status code. 0: success; 1: aborted; 2: unable to cancel
+     * @throws IOException          i/o exception during upgrade
+     * @throws ExecutionException   it does not really throw but declared in MBean
+     * @throws InterruptedException it does not really throw but declared in MBean
+     */
+    int upgradeSSTables(String keyspaceName, boolean excludeCurrentVersion, long maxSSTableTimestamp, int jobs,
+                        String... tableNames)
+    throws IOException, ExecutionException, InterruptedException;
+
+    /**
      * Triggers the node decommission operation
      *
      * @param force force decommission, bypassing RF checks, when this flag is set

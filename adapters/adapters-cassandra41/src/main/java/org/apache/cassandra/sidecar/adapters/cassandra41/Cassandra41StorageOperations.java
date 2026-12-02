@@ -18,7 +18,10 @@
 
 package org.apache.cassandra.sidecar.adapters.cassandra41;
 
+import java.io.IOException;
+import java.util.List;
 import java.util.Map;
+import java.util.concurrent.ExecutionException;
 
 import org.apache.cassandra.sidecar.adapters.base.CassandraStorageOperations;
 import org.apache.cassandra.sidecar.adapters.base.RingProvider;
@@ -30,6 +33,7 @@ import org.apache.cassandra.sidecar.common.server.dns.DnsResolver;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import static java.util.Objects.requireNonNull;
 import static org.apache.cassandra.sidecar.adapters.base.jmx.StorageJmxOperations.STORAGE_SERVICE_OBJ_NAME;
 
 /**
@@ -80,5 +84,20 @@ public class Cassandra41StorageOperations extends CassandraStorageOperations
     {
         return jmxClient.proxy(StorageJmxOperations.class, STORAGE_SERVICE_OBJ_NAME)
                         .getCompactionThroughtputBytesPerSec();
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    public int upgradeSSTables(@NotNull String keyspace, boolean includeAllSSTables, @Nullable Long maxSSTableTimestamp,
+                               int jobs, @Nullable List<String> tables)
+    throws IOException, ExecutionException, InterruptedException
+    {
+        requireNonNull(keyspace, "keyspace must be non-null");
+        String[] tableNames = tables == null ? new String[0] : tables.toArray(new String[0]);
+        long maxTimestamp = maxSSTableTimestamp == null ? Long.MAX_VALUE : maxSSTableTimestamp;
+        return jmxClient.proxy(StorageJmxOperations.class, STORAGE_SERVICE_OBJ_NAME)
+                        .upgradeSSTables(keyspace, !includeAllSSTables, maxTimestamp, jobs, tableNames);
     }
 }

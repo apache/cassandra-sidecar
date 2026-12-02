@@ -105,13 +105,20 @@ public class FastCassandraInputValidator implements CassandraInputValidator
     @Override
     public Name validateKeyspaceName(@NotNull String keyspace) throws NullPointerException
     {
-        Name name = new Name(keyspace);
-        validateNameLength(name, "keyspace", KEYSPACE_NAME_LENGTH);
-        validateNamePattern(name, "keyspace");
+        Name name = validateKeyspaceNameFormat(keyspace);
 
         if (validationConfiguration.forbiddenKeyspaces().contains(name.name()))
             throw new ForbiddenCassandraInputException("Forbidden keyspace: " + keyspace);
 
+        return name;
+    }
+
+    @Override
+    public Name validateKeyspaceNameFormat(@NotNull String keyspace)
+    {
+        Name name = new Name(keyspace);
+        validateNameLength(name, "keyspace", KEYSPACE_NAME_LENGTH);
+        validateNamePattern(name, "keyspace");
         return name;
     }
 
