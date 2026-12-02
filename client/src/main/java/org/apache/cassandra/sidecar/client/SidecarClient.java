@@ -29,6 +29,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import io.netty.handler.codec.http.HttpResponseStatus;
+import org.apache.cassandra.sidecar.client.retry.AcceptedResponseRetryPolicy;
 import org.apache.cassandra.sidecar.client.retry.CreateRestoreJobRetryPolicy;
 import org.apache.cassandra.sidecar.client.retry.IgnoreConflictRetryPolicy;
 import org.apache.cassandra.sidecar.client.retry.LiveMigrationDownloadRetryPolicy;
@@ -55,6 +56,7 @@ import org.apache.cassandra.sidecar.common.request.StreamCdcSegmentRequest;
 import org.apache.cassandra.sidecar.common.request.StreamFileRequest;
 import org.apache.cassandra.sidecar.common.request.UpdateRestoreJobRequest;
 import org.apache.cassandra.sidecar.common.request.UpdateServiceConfigRequest;
+import org.apache.cassandra.sidecar.common.request.UpgradeSSTablesRequest;
 import org.apache.cassandra.sidecar.common.request.data.AbortRestoreJobRequestPayload;
 import org.apache.cassandra.sidecar.common.request.data.AllServicesConfigPayload;
 import org.apache.cassandra.sidecar.common.request.data.CompactionStopRequestPayload;
@@ -66,6 +68,7 @@ import org.apache.cassandra.sidecar.common.request.data.RepairPayload;
 import org.apache.cassandra.sidecar.common.request.data.RestoreJobProgressRequestParams;
 import org.apache.cassandra.sidecar.common.request.data.UpdateCdcServiceConfigPayload;
 import org.apache.cassandra.sidecar.common.request.data.UpdateRestoreJobRequestPayload;
+import org.apache.cassandra.sidecar.common.request.data.UpgradeSSTablesPayload;
 import org.apache.cassandra.sidecar.common.response.CompactionStatsResponse;
 import org.apache.cassandra.sidecar.common.response.CompactionStopResponse;
 import org.apache.cassandra.sidecar.common.response.ConnectedClientStatsResponse;
@@ -906,6 +909,26 @@ public class SidecarClient implements AutoCloseable, SidecarClientBlobRestoreExt
         return executor.executeRequestAsync(requestBuilder()
                                             .singleInstanceSelectionPolicy(instance)
                                             .nodeMoveRequest(newToken)
+                                            .build());
+    }
+
+    /**
+     * Executes an upgradesstables operation on the provided instance. When the server responds with HTTP 202,
+     * the future completes with the job id; poll {@link #operationalJobs(SidecarInstance, UUID)} for the outcome.
+     * When an upgrade is already running on the node, the server responds with HTTP 409 and the future completes
+     * exceptionally.
+     *
+     * @param instance the instance where the request will be executed
+     * @param payload  the request options. {@code null} upgrades all non-virtual keyspaces, including system keyspaces.
+     * @return a completable future of the operational job response
+     */
+    public CompletableFuture<OperationalJobResponse> upgradeSSTables(SidecarInstance instance,
+                                                                    @Nullable UpgradeSSTablesPayload payload)
+    {
+        return executor.executeRequestAsync(requestBuilder()
+                                            .singleInstanceSelectionPolicy(instance)
+                                            .retryPolicy(new AcceptedResponseRetryPolicy(defaultRetryPolicy))
+                                            .request(new UpgradeSSTablesRequest(payload))
                                             .build());
     }
 

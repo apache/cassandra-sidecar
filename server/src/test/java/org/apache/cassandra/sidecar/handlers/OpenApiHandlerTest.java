@@ -28,6 +28,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.google.inject.Guice;
@@ -141,5 +142,45 @@ class OpenApiHandlerTest
                       testContext.failNow(new AssertionError("Response is not valid YAML: " + e.getMessage()));
                   }
               });
+    }
+
+    @Test
+    void testUpgradeSSTablesContract(VertxTestContext testContext)
+    {
+        WebClient client = WebClient.create(vertx);
+        client.get(server.actualPort(), "localhost", "/spec/openapi.json")
+              .as(BodyCodec.buffer())
+              .send(testContext.succeeding(response -> {
+                  try
+                  {
+                      JsonNode operation = JSON_MAPPER.readTree(response.bodyAsString())
+                                                     .at("/paths/~1api~1v1~1cassandra~1operations~1upgradesstables/put");
+                      JsonNode responses = operation.path("responses");
+                      String jobResponseRef = "#/components/schemas/OperationalJobResponse";
+                      assertThat(responses.path("200").path("description").asText())
+                      .contains("SUCCEEDED or FAILED");
+                      assertThat(responses.at("/202/content/application~1json/schema/$ref").asText())
+                      .isEqualTo(jobResponseRef);
+                      assertThat(responses.at("/409/content/application~1json/schema/$ref").asText())
+                      .isEqualTo(jobResponseRef);
+                      assertThat(operation.at("/requestBody/required").asBoolean(true)).isFalse();
+                      assertThat(responses.has("400")).isTrue();
+                      assertThat(responses.has("403")).isTrue();
+                      assertThat(responses.has("404")).isTrue();
+                      assertThat(responses.path("404").path("description").asText())
+                      .isEqualTo("Requested keyspace or table does not exist");
+                      assertThat(operation.at("/requestBody/content/application~1json/schema/$ref").asText())
+                      .isEqualTo("#/components/schemas/UpgradeSSTablesPayload");
+                      assertThat(JSON_MAPPER.readTree(response.bodyAsString())
+                                            .at("/components/schemas/UpgradeSSTablesPayload/properties/maxSSTableTimestamp/format")
+                                            .asText())
+                      .isEqualTo("int64");
+                      testContext.completeNow();
+                  }
+                  catch (Exception e)
+                  {
+                      testContext.failNow(e);
+                  }
+              }));
     }
 }

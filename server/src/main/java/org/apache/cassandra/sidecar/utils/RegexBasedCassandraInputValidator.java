@@ -68,6 +68,14 @@ public class RegexBasedCassandraInputValidator implements CassandraInputValidato
         return name;
     }
 
+    @Override
+    public Name validateKeyspaceNameFormat(@NotNull String keyspace)
+    {
+        Name name = new Name(keyspace);
+        validateNamePattern(name, "keyspace");
+        return name;
+    }
+
     /**
      * {@inheritDoc}
      */
