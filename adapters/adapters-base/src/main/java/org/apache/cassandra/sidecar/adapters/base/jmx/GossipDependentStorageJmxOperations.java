@@ -147,6 +147,21 @@ public class GossipDependentStorageJmxOperations implements StorageJmxOperations
     }
 
     @Override
+    public int upgradeSSTables(String keyspaceName, boolean excludeCurrentVersion, int jobs, String... tableNames)
+    throws IOException, ExecutionException, InterruptedException
+    {
+        return delegate.upgradeSSTables(keyspaceName, excludeCurrentVersion, jobs, tableNames);
+    }
+
+    @Override
+    public int upgradeSSTables(String keyspaceName, boolean excludeCurrentVersion, long maxSSTableTimestamp, int jobs,
+                               String... tableNames)
+    throws IOException, ExecutionException, InterruptedException
+    {
+        return delegate.upgradeSSTables(keyspaceName, excludeCurrentVersion, maxSSTableTimestamp, jobs, tableNames);
+    }
+
+    @Override
     public String getOperationMode()
     {
         return delegate.getOperationMode();
