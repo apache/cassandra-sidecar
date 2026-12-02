@@ -133,7 +133,8 @@ public class TokenRangeReplicaProvider
 
     /**
      * @return the token range replicas built from Cassandra's ReplicaGroupsInfo MBean, witnesses included, or
-     * {@code null} when they cannot be, in which case they are built from the StorageService MBean without witnesses
+     * {@code null} when they cannot be, in which case they are built from the StorageService MBean without witnesses.
+     * That includes when the reported witnesses do not match the keyspace's replication factor.
      */
     @Nullable
     private TokenRangeReplicasResponse tokenRangeReplicasFromReplicaGroups(String keyspace, Partitioner partitioner)
@@ -142,6 +143,13 @@ public class TokenRangeReplicaProvider
         {
             ReplicaGroups replicaGroups = new ReplicaGroups(initializeReplicaGroupsInfoProxy()
                                                             .replicaGroupsForKeyspaceByDatacenter(keyspace));
+            // Clients rely on the witnesses being complete, as an unreported witness would be read as a full replica.
+            // Only the read placement is checked: during a range movement the write placement also holds pending
+            // replicas, beyond what the replication factor assigns.
+            for (ReplicaGroups.RangePlacement range : replicaGroups.readPlacement)
+            {
+                replicaGroups.replication.checkWitnesses(range);
+            }
             return new TokenRangeReplicasResponse(replicaInfos(replicaGroups.writePlacement, replicaGroups.peers, partitioner),
                                                   replicaInfos(replicaGroups.readPlacement, replicaGroups.peers, partitioner),
                                                   replicaMetadata(replicaGroups.peers));

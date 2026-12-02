@@ -120,12 +120,27 @@ public final class ReplicaGroupsFixture
         return ranges;
     }
 
-    public static CompositeData replicaGroups(CompositeData[] readPlacement,
+    /**
+     * @param datacentersAndCounts alternating datacenter and replica count, such as {@code "dc1", "3/1"}
+     * @return the {@code replication_scope} Cassandra reports for a {@code NetworkTopologyStrategy} keyspace
+     */
+    public static String networkTopologyScope(String... datacentersAndCounts)
+    {
+        StringBuilder scope = new StringBuilder("base(ReplicationParams{class=org.apache.cassandra.locator.NetworkTopologyStrategy");
+        for (int i = 0; i < datacentersAndCounts.length; i += 2)
+        {
+            scope.append(", ").append(datacentersAndCounts[i]).append('=').append(datacentersAndCounts[i + 1]);
+        }
+        return scope.append("})").toString();
+    }
+
+    public static CompositeData replicaGroups(String replicationScope,
+                                              CompositeData[] readPlacement,
                                               CompositeData[] writePlacement,
                                               CompositeData... peers)
     {
         CompositeData placement = data(DATA_PLACEMENT,
-                                       "replication_scope", "base(ReplicationParams{class=NetworkTopologyStrategy, dc1=3/1})",
+                                       "replication_scope", replicationScope,
                                        "token_type", "org.apache.cassandra.dht.Murmur3Partitioner$LongToken",
                                        "last_modified", 1L,
                                        "read_placement", readPlacement,

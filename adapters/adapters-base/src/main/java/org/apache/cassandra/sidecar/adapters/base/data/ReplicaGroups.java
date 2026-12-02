@@ -36,6 +36,8 @@ import static org.apache.cassandra.sidecar.adapters.base.data.CompositeDataUtil.
  */
 public class ReplicaGroups
 {
+    /** The keyspace's replication settings, which the witnesses in the placement were assigned from */
+    public final ReplicationScope replication;
     /** Token ranges and their replicas for reads */
     public final List<RangePlacement> readPlacement;
     /** Token ranges and their replicas for writes, including pending replicas */
@@ -46,6 +48,7 @@ public class ReplicaGroups
     public ReplicaGroups(CompositeData data)
     {
         CompositeData placement = extractValue(data, "placement");
+        this.replication = ReplicationScope.parse(extractValue(placement, "replication_scope"));
         this.readPlacement = parsePlacement(extractValue(placement, "read_placement"));
         this.writePlacement = parsePlacement(extractValue(placement, "write_placement"));
         CompositeData[] peerMetadata = extractValue(data, "peer_metadata");
@@ -116,7 +119,19 @@ public class ReplicaGroups
         {
             this.nodeId = extractValue(data, "node_id");
             String replicaType = extractValue(data, "replica_type");
-            this.isTransient = "TRANSIENT".equals(replicaType);
+            // Anything else is rejected rather than read as full, so that a witness is never reported as a full
+            // replica if Cassandra changes how it names replica types
+            switch (replicaType)
+            {
+                case "FULL":
+                    this.isTransient = false;
+                    break;
+                case "TRANSIENT":
+                    this.isTransient = true;
+                    break;
+                default:
+                    throw new IllegalStateException("Unknown replica_type " + replicaType + " for node " + nodeId);
+            }
         }
     }
 
