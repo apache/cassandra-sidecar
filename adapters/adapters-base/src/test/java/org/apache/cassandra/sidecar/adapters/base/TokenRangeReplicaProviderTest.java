@@ -48,6 +48,7 @@ import org.apache.cassandra.sidecar.common.server.dns.DnsResolver;
 import org.assertj.core.api.InstanceOfAssertFactories;
 
 import static org.apache.cassandra.sidecar.adapters.base.data.ReplicaGroupsFixture.datacenter;
+import static org.apache.cassandra.sidecar.adapters.base.data.ReplicaGroupsFixture.networkTopologyScope;
 import static org.apache.cassandra.sidecar.adapters.base.data.ReplicaGroupsFixture.peer;
 import static org.apache.cassandra.sidecar.adapters.base.data.ReplicaGroupsFixture.range;
 import static org.apache.cassandra.sidecar.adapters.base.data.ReplicaGroupsFixture.ranges;
@@ -558,10 +559,11 @@ public class TokenRangeReplicaProviderTest
     @Test
     public void replicasAndWitnessesAreTakenFromReplicaGroups()
     {
-        CompositeData[] placement = ranges(range("100", MIN_TOKEN, datacenter(TEST_DC1, full(1), full(2), full(3))),
-                                           range(MIN_TOKEN, "0", datacenter(TEST_DC1, full(2), full(3), full(1))),
+        CompositeData[] placement = ranges(range("100", MIN_TOKEN, datacenter(TEST_DC1, full(1), full(2), witness(3))),
+                                           range(MIN_TOKEN, "0", datacenter(TEST_DC1, full(2), full(3), witness(1))),
                                            range("0", "100", datacenter(TEST_DC1, full(3), full(1), witness(2))));
-        stubReplicaGroups(replicaGroups(placement,
+        stubReplicaGroups(replicaGroups(networkTopologyScope(TEST_DC1, "3/1"),
+                                        placement,
                                         placement,
                                         peer(1, TEST_DC1, "127.0.0.1:7000", "JOINED", "UP"),
                                         peer(2, TEST_DC1, "127.0.0.2:7000", "JOINED", "UP"),
@@ -578,9 +580,10 @@ public class TokenRangeReplicaProviderTest
         assertThat(withWitness.replicasByDatacenter().get(TEST_DC1))
         .containsExactlyInAnyOrder("127.0.0.1:7000", "127.0.0.2:7000", "127.0.0.3:7000");
         assertThat(withWitness.witnessesByDatacenter()).isEqualTo(ImmutableMap.of(TEST_DC1, Collections.singletonList("127.0.0.2:7000")));
-        // ranges without witnesses report none, rather than leaving them unreported
-        assertThat(result.readReplicas().get(0).witnessesByDatacenter()).isEmpty();
-        assertThat(result.readReplicas().get(2).witnessesByDatacenter()).isEmpty();
+        assertThat(result.readReplicas().get(0).witnessesByDatacenter())
+        .isEqualTo(ImmutableMap.of(TEST_DC1, Collections.singletonList("127.0.0.1:7000")));
+        assertThat(result.readReplicas().get(2).witnessesByDatacenter())
+        .isEqualTo(ImmutableMap.of(TEST_DC1, Collections.singletonList("127.0.0.3:7000")));
         // witnesses are reported for write replicas too
         assertThat(result.writeReplicas()).isEqualTo(result.readReplicas());
 
@@ -601,7 +604,8 @@ public class TokenRangeReplicaProviderTest
     {
         CompositeData[] readPlacement = ranges(range(MIN_TOKEN, MIN_TOKEN, datacenter(TEST_DC1, full(1), full(2))));
         CompositeData[] writePlacement = ranges(range(MIN_TOKEN, MIN_TOKEN, datacenter(TEST_DC1, full(1), full(2), full(3))));
-        stubReplicaGroups(replicaGroups(readPlacement,
+        stubReplicaGroups(replicaGroups(networkTopologyScope(TEST_DC1, "2"),
+                                        readPlacement,
                                         writePlacement,
                                         peer(1, TEST_DC1, "127.0.0.1:7000", "JOINED", "UP"),
                                         peer(2, TEST_DC1, "127.0.0.2:7000", "JOINED", "UP"),
@@ -622,7 +626,8 @@ public class TokenRangeReplicaProviderTest
         CompositeData[] placement = ranges(range(MIN_TOKEN, MIN_TOKEN,
                                                  datacenter(TEST_DC1, full(1), witness(2)),
                                                  datacenter(TEST_DC2, full(3), witness(4))));
-        stubReplicaGroups(replicaGroups(placement,
+        stubReplicaGroups(replicaGroups(networkTopologyScope(TEST_DC1, "2/1", TEST_DC2, "2/1"),
+                                        placement,
                                         placement,
                                         peer(1, TEST_DC1, "127.0.0.1:7000", "JOINED", "UP"),
                                         peer(2, TEST_DC1, "127.0.0.2:7000", "JOINED", "UP"),
@@ -661,13 +666,159 @@ public class TokenRangeReplicaProviderTest
         stubSingleDatacenter(readReplicaMappings);
         // node 2 is a replica but missing from peer_metadata
         CompositeData[] placement = ranges(range(MIN_TOKEN, MIN_TOKEN, datacenter(TEST_DC1, full(1), witness(2))));
-        stubReplicaGroups(replicaGroups(placement, placement, peer(1, TEST_DC1, "127.0.0.1:7000", "JOINED", "UP")));
+        stubReplicaGroups(replicaGroups(networkTopologyScope(TEST_DC1, "2/1"),
+                                        placement,
+                                        placement,
+                                        peer(1, TEST_DC1, "127.0.0.1:7000", "JOINED", "UP")));
 
         TokenRangeReplicasResponse result = instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM);
 
         // built from the StorageService MBean instead, without witnesses
         assertThat(result.readReplicas().get(0).replicasByDatacenter().get(TEST_DC1)).containsAll(TEST_ENDPOINTS1);
         assertThat(result.readReplicas().get(0).witnessesByDatacenter()).isNull();
+    }
+
+    @Test
+    public void keyspaceWithoutWitnessesReportsNoneRatherThanLeavingThemUnreported()
+    {
+        CompositeData[] placement = ranges(range(MIN_TOKEN, MIN_TOKEN, datacenter(TEST_DC1, full(1), full(2), full(3))));
+        stubReplicaGroups(replicaGroups(networkTopologyScope(TEST_DC1, "3"),
+                                        placement,
+                                        placement,
+                                        peer(1, TEST_DC1, "127.0.0.1:7000", "JOINED", "UP"),
+                                        peer(2, TEST_DC1, "127.0.0.2:7000", "JOINED", "UP"),
+                                        peer(3, TEST_DC1, "127.0.0.3:7000", "JOINED", "UP")));
+
+        TokenRangeReplicasResponse result = instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.MURMUR3);
+
+        assertThat(result.readReplicas()).allSatisfy(info -> assertThat(info.witnessesByDatacenter()).isEmpty());
+    }
+
+    @Test
+    public void datacenterShortOfNodesHasFewerWitnesses()
+    {
+        // Cassandra reduces the witnesses by however many replicas a datacenter could not place: with 3/1 and two
+        // nodes there is no witness, and with 3/2 and two nodes there is one
+        CompositeData[] placement = ranges(range(MIN_TOKEN, MIN_TOKEN,
+                                                 datacenter(TEST_DC1, full(1), full(2)),
+                                                 datacenter(TEST_DC2, full(3), witness(4))));
+        stubReplicaGroups(replicaGroups(networkTopologyScope(TEST_DC1, "3/1", TEST_DC2, "3/2"),
+                                        placement,
+                                        placement,
+                                        peer(1, TEST_DC1, "127.0.0.1:7000", "JOINED", "UP"),
+                                        peer(2, TEST_DC1, "127.0.0.2:7000", "JOINED", "UP"),
+                                        peer(3, TEST_DC2, "128.0.0.1:7000", "JOINED", "UP"),
+                                        peer(4, TEST_DC2, "128.0.0.2:7000", "JOINED", "UP")));
+
+        TokenRangeReplicasResponse result = instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.MURMUR3);
+
+        assertThat(result.readReplicas().get(0).witnessesByDatacenter())
+        .isEqualTo(ImmutableMap.of(TEST_DC2, Collections.singletonList("128.0.0.2:7000")));
+    }
+
+    @Test
+    public void tooFewWitnessesAreNotReported() throws UnknownHostException
+    {
+        // A 3/1 range reported without its witness would have the witness read as a full replica
+        assertWitnessesNotReported(networkTopologyScope(TEST_DC1, "3/1"),
+                                   datacenter(TEST_DC1, full(1), full(2), full(3)));
+    }
+
+    @Test
+    public void tooManyWitnessesAreNotReported() throws UnknownHostException
+    {
+        assertWitnessesNotReported(networkTopologyScope(TEST_DC1, "3/1"),
+                                   datacenter(TEST_DC1, full(1), witness(2), witness(3)));
+    }
+
+    @Test
+    public void witnessesInADatacenterWithoutThemAreNotReported() throws UnknownHostException
+    {
+        assertWitnessesNotReported(networkTopologyScope(TEST_DC1, "3"),
+                                   datacenter(TEST_DC1, full(1), full(2), witness(3)));
+    }
+
+    @Test
+    public void simpleStrategyWitnessesAreCountedAcrossTheCluster() throws UnknownHostException
+    {
+        String simpleScope = "base(ReplicationParams{class=org.apache.cassandra.locator.SimpleStrategy, replication_factor=3/1})";
+        CompositeData[] placement = ranges(range(MIN_TOKEN, MIN_TOKEN,
+                                                 datacenter(TEST_DC1, full(1), witness(2)),
+                                                 datacenter(TEST_DC2, full(3))));
+        stubReplicaGroups(replicaGroups(simpleScope,
+                                        placement,
+                                        placement,
+                                        peer(1, TEST_DC1, "127.0.0.1:7000", "JOINED", "UP"),
+                                        peer(2, TEST_DC1, "127.0.0.2:7000", "JOINED", "UP"),
+                                        peer(3, TEST_DC2, "128.0.0.1:7000", "JOINED", "UP")));
+
+        TokenRangeReplicasResponse result = instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.MURMUR3);
+
+        assertThat(result.readReplicas().get(0).witnessesByDatacenter())
+        .isEqualTo(ImmutableMap.of(TEST_DC1, Collections.singletonList("127.0.0.2:7000")));
+
+        // the same placement with a witness in each datacenter has one too many
+        assertWitnessesNotReported(simpleScope,
+                                   datacenter(TEST_DC1, full(1), witness(2)),
+                                   datacenter(TEST_DC2, witness(3)));
+    }
+
+    @Test
+    public void unknownReplicaTypeIsNotReadAsFull() throws UnknownHostException
+    {
+        assertWitnessesNotReported(networkTopologyScope(TEST_DC1, "3/1"),
+                                   datacenter(TEST_DC1, full(1), full(2), replica(3, "WITNESS")));
+    }
+
+    @Test
+    public void unrecognizedReplicationScopeIsNotReported() throws UnknownHostException
+    {
+        assertWitnessesNotReported("ReplicationParams{class=org.apache.cassandra.locator.NetworkTopologyStrategy, test_dc_1=3/1}",
+                                   datacenter(TEST_DC1, full(1), full(2), witness(3)));
+    }
+
+    @Test
+    public void onlyTheReadPlacementIsCheckedAgainstTheReplicationFactor()
+    {
+        // During a range movement the write placement also holds the pending replica, a second witness here
+        CompositeData[] readPlacement = ranges(range(MIN_TOKEN, MIN_TOKEN, datacenter(TEST_DC1, full(1), full(2), witness(3))));
+        CompositeData[] writePlacement = ranges(range(MIN_TOKEN, MIN_TOKEN,
+                                                      datacenter(TEST_DC1, full(1), full(2), witness(3), witness(4))));
+        stubReplicaGroups(replicaGroups(networkTopologyScope(TEST_DC1, "3/1"),
+                                        readPlacement,
+                                        writePlacement,
+                                        peer(1, TEST_DC1, "127.0.0.1:7000", "JOINED", "UP"),
+                                        peer(2, TEST_DC1, "127.0.0.2:7000", "JOINED", "UP"),
+                                        peer(3, TEST_DC1, "127.0.0.3:7000", "JOINED", "UP"),
+                                        peer(4, TEST_DC1, "127.0.0.4:7000", "BOOTSTRAPPING", "UP")));
+
+        TokenRangeReplicasResponse result = instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.MURMUR3);
+
+        assertThat(result.writeReplicas().get(0).witnessesByDatacenter().get(TEST_DC1))
+        .containsExactlyInAnyOrder("127.0.0.3:7000", "127.0.0.4:7000");
+    }
+
+    /**
+     * Stubs a single-range placement that must be rejected, and checks the replicas are then reported from the
+     * StorageService MBean, with the witnesses left unreported so that clients needing them fail
+     */
+    private void assertWitnessesNotReported(String replicationScope, CompositeData... datacenters) throws UnknownHostException
+    {
+        Map<List<String>, List<String>> readReplicaMappings = new HashMap<>();
+        readReplicaMappings.put(TOKEN_RANGE1, TEST_ENDPOINTS1);
+        stubSingleDatacenter(readReplicaMappings);
+        CompositeData[] placement = ranges(range(MIN_TOKEN, MIN_TOKEN, datacenters));
+        stubReplicaGroups(replicaGroups(replicationScope,
+                                        placement,
+                                        placement,
+                                        peer(1, TEST_DC1, "127.0.0.1:7000", "JOINED", "UP"),
+                                        peer(2, TEST_DC1, "127.0.0.2:7000", "JOINED", "UP"),
+                                        peer(3, TEST_DC2, "128.0.0.1:7000", "JOINED", "UP")));
+
+        TokenRangeReplicasResponse result = instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM);
+
+        assertThat(result.readReplicas().get(0).replicasByDatacenter().get(TEST_DC1)).containsAll(TEST_ENDPOINTS1);
+        assertThat(result.readReplicas()).allSatisfy(info -> assertThat(info.witnessesByDatacenter()).isNull());
     }
 
     @Test
