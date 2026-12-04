@@ -20,12 +20,15 @@ package org.apache.cassandra.sidecar.tls;
 
 import java.io.ByteArrayInputStream;
 import java.lang.reflect.Method;
+import java.security.GeneralSecurityException;
 import java.security.Key;
+import java.security.KeyFactory;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.Provider;
 import java.security.cert.Certificate;
 import java.security.cert.CertificateFactory;
+import java.security.spec.PKCS8EncodedKeySpec;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -33,6 +36,9 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.SSLParameters;
 import javax.net.ssl.TrustManagerFactory;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import io.netty.handler.ssl.DelegatingSslContext;
 import io.netty.handler.ssl.OpenSsl;
@@ -44,6 +50,7 @@ import io.vertx.core.net.OpenSSLEngineOptions;
 import io.vertx.core.net.SSLEngineOptions;
 import org.apache.cassandra.sidecar.config.SslConfiguration;
 import org.apache.cassandra.sidecar.exceptions.ConfigurationException;
+import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.bouncycastle.jsse.BCSSLEngine;
 import org.bouncycastle.jsse.BCSSLParameters;
 import org.jetbrains.annotations.NotNull;
@@ -60,6 +67,8 @@ import org.jetbrains.annotations.Nullable;
  */
 public final class TlsEngineSettings
 {
+    private static final Logger LOGGER = LoggerFactory.getLogger(TlsEngineSettings.class);
+
     /**
      * The engine that creates the TLS connections
      */
@@ -371,12 +380,18 @@ public final class TlsEngineSettings
     }
 
     /**
-     * Returns an in-memory copy of the store whose certificates are parsed by the BouncyCastle provider.
+     * Returns an in-memory copy of the store whose certificates and private keys are decoded by the BouncyCastle
+     * provider.
      *
      * <p>The JDK certificate factory caches the certificates it parses. A post-quantum certificate parsed before
      * the BouncyCastle provider was registered keeps an opaque public key, whose algorithm is reported as an
      * object identifier, and the BouncyCastle key managers would never select it. Parsing the certificates with
      * BouncyCastle makes key selection independent of when the provider was registered.
+     *
+     * <p>A JDK with native ML-DSA support (JDK 24, and updates of older JDKs that include the backport) decodes
+     * the ML-DSA keys of a PKCS12 store into its own key class, which the BouncyCastle TLS engine cannot sign
+     * with. The private keys are therefore decoded again by BouncyCastle, into a BouncyCastle PKCS12 store, which
+     * keeps the key objects it is given instead of decoding them again with the first installed provider.
      *
      * <p>A trust store copy only holds certificate entries. Like the JDK trust managers, it trusts the certificate
      * of every key entry, without reading the private key, whose password is not known.
@@ -391,9 +406,9 @@ public final class TlsEngineSettings
                                                          @Nullable char[] password,
                                                          boolean trustStore) throws Exception
     {
-        CertificateFactory certificateFactory
-        = CertificateFactory.getInstance("X.509", SecurityProviders.resolve(SecurityProviders.BOUNCY_CASTLE));
-        KeyStore copy = KeyStore.getInstance("PKCS12");
+        Provider bouncyCastle = SecurityProviders.resolve(SecurityProviders.BOUNCY_CASTLE);
+        CertificateFactory certificateFactory = CertificateFactory.getInstance("X.509", bouncyCastle);
+        KeyStore copy = KeyStore.getInstance("PKCS12", bouncyCastle);
         copy.load(null, null);
         for (String alias : Collections.list(store.aliases()))
         {
@@ -419,7 +434,7 @@ public final class TlsEngineSettings
                 {
                     parsed[i] = reparse(certificateFactory, chain[i]);
                 }
-                copy.setKeyEntry(alias, key, password, parsed);
+                copy.setKeyEntry(alias, toBouncyCastleKey((PrivateKey) key, bouncyCastle), password, parsed);
             }
             else if (store.isCertificateEntry(alias))
             {
@@ -432,6 +447,34 @@ public final class TlsEngineSettings
     private static Certificate reparse(CertificateFactory certificateFactory, Certificate certificate) throws Exception
     {
         return certificateFactory.generateCertificate(new ByteArrayInputStream(certificate.getEncoded()));
+    }
+
+    /**
+     * Decodes the private key with the BouncyCastle key factory of its algorithm. A key that BouncyCastle cannot
+     * decode is returned unchanged.
+     *
+     * @param key          the private key
+     * @param bouncyCastle the BouncyCastle provider
+     * @return the BouncyCastle private key, or {@code key} when BouncyCastle cannot decode it
+     */
+    private static PrivateKey toBouncyCastleKey(PrivateKey key, Provider bouncyCastle)
+    {
+        byte[] encoded = key.getEncoded();
+        if (encoded == null || !"PKCS#8".equalsIgnoreCase(key.getFormat()))
+        {
+            return key;
+        }
+        try
+        {
+            // The object identifier selects the key factory, whatever name the decoding provider gave the algorithm
+            String algorithm = PrivateKeyInfo.getInstance(encoded).getPrivateKeyAlgorithm().getAlgorithm().getId();
+            return KeyFactory.getInstance(algorithm, bouncyCastle).generatePrivate(new PKCS8EncodedKeySpec(encoded));
+        }
+        catch (GeneralSecurityException | IllegalArgumentException e)
+        {
+            LOGGER.debug("BouncyCastle cannot decode the {} private key, using the key unchanged", key.getAlgorithm(), e);
+            return key;
+        }
     }
 
     private static Method requireMethod(@Nullable Method method, String option, String minimumJdk)
