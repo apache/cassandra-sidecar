@@ -29,7 +29,6 @@ import com.google.inject.Provider;
 import com.google.inject.Singleton;
 import io.vertx.core.Future;
 import io.vertx.core.Vertx;
-import io.vertx.core.net.OpenSSLEngineOptions;
 import io.vertx.core.net.SSLOptions;
 import io.vertx.ext.web.client.WebClient;
 import io.vertx.ext.web.client.WebClientOptions;
@@ -48,6 +47,8 @@ import org.apache.cassandra.sidecar.common.server.utils.ThrowableUtils;
 import org.apache.cassandra.sidecar.config.SidecarClientConfiguration;
 import org.apache.cassandra.sidecar.config.SidecarConfiguration;
 import org.apache.cassandra.sidecar.config.SslConfiguration;
+import org.apache.cassandra.sidecar.tls.TlsEngineSettings;
+import org.jetbrains.annotations.VisibleForTesting;
 
 /**
  * Provider class for retrieving the singleton {@link SidecarClient} instance
@@ -135,7 +136,8 @@ public class SidecarClientProvider implements Provider<SidecarClient>
                                  defaultRetryPolicy);
     }
 
-    static WebClientOptions webClientOptions(SidecarClientConfiguration clientConfig)
+    @VisibleForTesting
+    public static WebClientOptions webClientOptions(SidecarClientConfiguration clientConfig)
     {
         WebClientOptions options = new WebClientOptions();
         options.getPoolOptions()
@@ -160,15 +162,7 @@ public class SidecarClientProvider implements Provider<SidecarClient>
                 options.addEnabledCipherSuite(cipherSuite);
             }
 
-            if (ssl.preferOpenSSL() && OpenSSLEngineOptions.isAvailable())
-            {
-                LOGGER.info("Using OpenSSL for encryption in Webclient Options");
-                options.setSslEngineOptions(new OpenSSLEngineOptions().setSessionCacheEnabled(true));
-            }
-            else
-            {
-                LOGGER.warn("OpenSSL not enabled, using JDK for TLS in Webclient Options");
-            }
+            SslUtils.configureEngine(options, TlsEngineSettings.from(ssl), "Webclient Options");
 
             configureSSLOptions(options.getSslOptions(), ssl, 0);
         }
@@ -180,13 +174,14 @@ public class SidecarClientProvider implements Provider<SidecarClient>
         options.setSslHandshakeTimeout(ssl.handshakeTimeout().quantity())
                .setSslHandshakeTimeoutUnit(ssl.handshakeTimeout().unit());
 
+        TlsEngineSettings settings = TlsEngineSettings.from(ssl);
         if (ssl.isKeystoreConfigured())
         {
-            SslUtils.setKeyStoreConfiguration(options, ssl.keystore(), timestamp);
+            SslUtils.setKeyStoreConfiguration(options, ssl.keystore(), settings, timestamp);
         }
         if (ssl.isTrustStoreConfigured())
         {
-            SslUtils.setTrustStoreConfiguration(options, ssl.truststore());
+            SslUtils.setTrustStoreConfiguration(options, ssl.truststore(), settings);
         }
     }
 }
