@@ -19,6 +19,7 @@
 package org.apache.cassandra.sidecar.server;
 
 import java.io.PrintStream;
+import java.security.KeyStore;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -50,10 +51,14 @@ import org.apache.cassandra.sidecar.cluster.InstancesMetadata;
 import org.apache.cassandra.sidecar.cluster.instance.InstanceMetadata;
 import org.apache.cassandra.sidecar.common.utils.Preconditions;
 import org.apache.cassandra.sidecar.concurrent.ExecutorPools;
+import org.apache.cassandra.sidecar.config.DriverConfiguration;
+import org.apache.cassandra.sidecar.config.SidecarClientConfiguration;
 import org.apache.cassandra.sidecar.config.SidecarConfiguration;
 import org.apache.cassandra.sidecar.config.SslConfiguration;
+import org.apache.cassandra.sidecar.exceptions.ConfigurationException;
 import org.apache.cassandra.sidecar.metrics.SidecarMetrics;
 import org.apache.cassandra.sidecar.tasks.PeriodicTaskExecutor;
+import org.apache.cassandra.sidecar.tls.TlsEngineSettings;
 import org.apache.cassandra.sidecar.utils.SidecarClientProvider;
 import org.apache.cassandra.sidecar.utils.SslUtils;
 import org.jetbrains.annotations.VisibleForTesting;
@@ -303,7 +308,66 @@ public class Server
 
     protected void validate()
     {
-        SslConfiguration ssl = sidecarConfiguration.sslConfiguration();
+        validateServerSsl(sidecarConfiguration.sslConfiguration());
+
+        SidecarClientConfiguration clientConfiguration = sidecarConfiguration.sidecarClientConfiguration();
+        validateClientSsl("sidecar_client.ssl", clientConfiguration != null ? clientConfiguration.sslConfiguration() : null);
+
+        DriverConfiguration driverConfiguration = sidecarConfiguration.driverConfiguration();
+        validateClientSsl("driver_parameters.ssl", driverConfiguration != null ? driverConfiguration.sslConfiguration() : null);
+    }
+
+    /**
+     * Validates the SSL configuration of the HTTP server. The key store is always checked against the TLS engine,
+     * so a key store that the engine cannot serve at all (for example only ML-DSA keys with the OpenSSL engine)
+     * fails at startup, even without the post-quantum related options. Such a configuration could never complete
+     * a TLS handshake.
+     *
+     * @param ssl the SSL configuration of the server, may be {@code null}
+     */
+    private static void validateServerSsl(SslConfiguration ssl)
+    {
+        if (ssl == null || !ssl.enabled())
+        {
+            return;
+        }
+
+        // Validates the engine options, and registers the configured security providers before the stores load
+        TlsEngineSettings tlsEngineSettings = TlsEngineSettings.from(ssl);
+
+        try
+        {
+            if (!ssl.isKeystoreConfigured())
+                throw new IllegalArgumentException("keyStorePath and keyStorePassword must be set if ssl enabled");
+
+            KeyStore keyStore = SslUtils.loadKeyStore(ssl.keystore());
+
+            if (ssl.isTrustStoreConfigured())
+                SslUtils.validateSslOpts(ssl.truststore());
+
+            SslUtils.validateKeyStoreForEngine(ssl.keystore(), keyStore, tlsEngineSettings);
+        }
+        catch (ConfigurationException e)
+        {
+            throw e;
+        }
+        catch (Exception e)
+        {
+            throw new RuntimeException("Invalid keystore parameters for SSL", e);
+        }
+    }
+
+    /**
+     * Validates the SSL configuration of a client (the Sidecar client or the Cassandra driver) at startup, so that
+     * a misconfigured TLS engine fails fast instead of failing every connection attempt. The key store is only
+     * validated when the post-quantum related options are used, so configurations that predate them keep
+     * starting exactly as before.
+     *
+     * @param name the name of the configuration section, used in error messages
+     * @param ssl  the SSL configuration of the client, may be {@code null}
+     */
+    private static void validateClientSsl(String name, SslConfiguration ssl)
+    {
         if (ssl == null || !ssl.enabled())
         {
             return;
@@ -311,17 +375,19 @@ public class Server
 
         try
         {
-            if (!ssl.isKeystoreConfigured())
-                throw new IllegalArgumentException("keyStorePath and keyStorePassword must be set if ssl enabled");
-
-            SslUtils.validateSslOpts(ssl.keystore());
-
-            if (ssl.isTrustStoreConfigured())
-                SslUtils.validateSslOpts(ssl.truststore());
+            TlsEngineSettings tlsEngineSettings = TlsEngineSettings.from(ssl);
+            if (!tlsEngineSettings.isDefault() && ssl.isKeystoreConfigured())
+            {
+                SslUtils.validateKeyStoreForEngine(ssl.keystore(), SslUtils.loadKeyStore(ssl.keystore()), tlsEngineSettings);
+            }
+        }
+        catch (ConfigurationException e)
+        {
+            throw new ConfigurationException("Invalid " + name + " configuration: " + e.getMessage(), e);
         }
         catch (Exception e)
         {
-            throw new RuntimeException("Invalid keystore parameters for SSL", e);
+            throw new ConfigurationException("Invalid keystore parameters for " + name, e);
         }
     }
 

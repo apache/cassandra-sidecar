@@ -54,10 +54,12 @@ import io.vertx.junit5.VertxTestContext;
 import org.apache.cassandra.sidecar.TestModule;
 import org.apache.cassandra.sidecar.common.server.utils.SecondBoundConfiguration;
 import org.apache.cassandra.sidecar.config.SidecarConfiguration;
+import org.apache.cassandra.sidecar.config.yaml.DriverConfigurationImpl;
 import org.apache.cassandra.sidecar.config.yaml.KeyStoreConfigurationImpl;
 import org.apache.cassandra.sidecar.config.yaml.SidecarConfigurationImpl;
 import org.apache.cassandra.sidecar.config.yaml.SslConfigurationImpl;
 import org.apache.cassandra.sidecar.config.yaml.TestServiceConfiguration;
+import org.apache.cassandra.sidecar.exceptions.ConfigurationException;
 import org.apache.cassandra.sidecar.modules.SidecarModules;
 import org.assertj.core.api.InstanceOfAssertFactories;
 
@@ -65,6 +67,7 @@ import static org.apache.cassandra.sidecar.common.ResourceUtils.writeResourceToP
 import static org.assertj.core.api.Assertions.as;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatRuntimeException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.from;
 
 /**
@@ -134,6 +137,41 @@ class ServerSSLTest
         .withRootCauseInstanceOf(IllegalArgumentException.class)
         .extracting(from(t -> t.getCause().getMessage()), as(InstanceOfAssertFactories.STRING))
         .contains("keyStorePath and keyStorePassword must be set if ssl enabled");
+    }
+
+    @Test
+    void failsWhenDriverSslConfigurationIsInvalid()
+    {
+        SslConfigurationImpl driverSsl = SslConfigurationImpl.builder()
+                                                             .enabled(true)
+                                                             .jsseProvider("NoSuchProvider")
+                                                             .build();
+        builder.driverConfiguration(DriverConfigurationImpl.builder().sslConfiguration(driverSsl).build());
+        vertx = vertx();
+        server = server();
+
+        assertThatThrownBy(() -> server.start())
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessageContaining("Invalid driver_parameters.ssl configuration")
+        .hasMessageContaining("NoSuchProvider");
+    }
+
+    @Test
+    void failsWhenDriverKeyStoreIsInvalidWithPostQuantumOptions()
+    {
+        // The driver key store is validated at startup when the post-quantum related options are used
+        SslConfigurationImpl driverSsl = SslConfigurationImpl.builder()
+                                                             .enabled(true)
+                                                             .jsseProvider("BCJSSE")
+                                                             .keystore(new KeyStoreConfigurationImpl(serverKeyStoreP12Path.toString(), "badpassword", "PKCS12"))
+                                                             .build();
+        builder.driverConfiguration(DriverConfigurationImpl.builder().sslConfiguration(driverSsl).build());
+        vertx = vertx();
+        server = server();
+
+        assertThatThrownBy(() -> server.start())
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessage("Invalid keystore parameters for driver_parameters.ssl");
     }
 
     @Test
