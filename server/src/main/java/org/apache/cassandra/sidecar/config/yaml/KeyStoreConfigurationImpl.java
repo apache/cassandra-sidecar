@@ -43,6 +43,9 @@ public class KeyStoreConfigurationImpl implements KeyStoreConfiguration
     @JsonProperty(value = "type")
     protected final String type;
 
+    @JsonProperty(value = "provider")
+    protected final String provider;
+
     protected SecondBoundConfiguration checkInterval;
 
     public KeyStoreConfigurationImpl()
@@ -62,9 +65,16 @@ public class KeyStoreConfigurationImpl implements KeyStoreConfiguration
 
     public KeyStoreConfigurationImpl(String path, String password, String type, SecondBoundConfiguration checkInterval)
     {
+        this(path, password, type, null, checkInterval);
+    }
+
+    public KeyStoreConfigurationImpl(String path, String password, String type, String provider,
+                                     SecondBoundConfiguration checkInterval)
+    {
         this.path = path;
         this.password = password;
         this.type = type;
+        this.provider = provider;
         this.checkInterval = checkInterval;
     }
 
@@ -96,6 +106,17 @@ public class KeyStoreConfigurationImpl implements KeyStoreConfiguration
     public String type()
     {
         return type;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    @JsonProperty(value = "provider")
+    public String provider()
+    {
+        // A blank value, for example from a templated configuration, means no provider
+        return provider == null || provider.trim().isEmpty() ? null : provider.trim();
     }
 
     /**

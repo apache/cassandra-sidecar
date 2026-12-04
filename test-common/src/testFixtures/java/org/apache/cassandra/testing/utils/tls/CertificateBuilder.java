@@ -24,6 +24,7 @@ import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.PrivateKey;
+import java.security.Provider;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
@@ -35,6 +36,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import javax.security.auth.x500.X500Principal;
 
@@ -46,7 +48,10 @@ import org.bouncycastle.asn1.x509.GeneralNames;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.jcajce.spec.MLDSAParameterSpec;
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.operator.ContentSigner;
+import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 
 /**
@@ -58,6 +63,8 @@ public class CertificateBuilder
 {
     private static final GeneralName[] EMPTY_SAN = {};
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
+    // Not registered with java.security.Security, so it only serves the post-quantum algorithms requested from it
+    private static final Provider BOUNCY_CASTLE = new BouncyCastleProvider();
 
     private boolean isCertificateAuthority;
     private String alias;
@@ -162,6 +169,45 @@ public class CertificateBuilder
         return this;
     }
 
+    /**
+     * Uses the post-quantum ML-DSA-44 algorithm (FIPS 204) for the key pair and the signature
+     *
+     * @return this builder
+     */
+    public CertificateBuilder mlDsa44Algorithm()
+    {
+        return mlDsaAlgorithm(MLDSAParameterSpec.ml_dsa_44);
+    }
+
+    /**
+     * Uses the post-quantum ML-DSA-65 algorithm (FIPS 204) for the key pair and the signature
+     *
+     * @return this builder
+     */
+    public CertificateBuilder mlDsa65Algorithm()
+    {
+        return mlDsaAlgorithm(MLDSAParameterSpec.ml_dsa_65);
+    }
+
+    /**
+     * Uses the post-quantum ML-DSA-87 algorithm (FIPS 204) for the key pair and the signature
+     *
+     * @return this builder
+     */
+    public CertificateBuilder mlDsa87Algorithm()
+    {
+        return mlDsaAlgorithm(MLDSAParameterSpec.ml_dsa_87);
+    }
+
+    private CertificateBuilder mlDsaAlgorithm(MLDSAParameterSpec parameterSpec)
+    {
+        this.algorithm = "ML-DSA";
+        this.algorithmParameterSpec = parameterSpec;
+        // The ML-DSA signature algorithm names match the parameter set names, for example ML-DSA-65
+        this.signatureAlgorithm = parameterSpec.getName();
+        return this;
+    }
+
     public CertificateBundle buildSelfSigned() throws Exception
     {
         KeyPair keyPair = generateKeyPair();
@@ -169,7 +215,7 @@ public class CertificateBuilder
         JcaX509v3CertificateBuilder builder = createCertBuilder(subject, subject, keyPair);
         addExtensions(builder);
 
-        ContentSigner signer = new JcaContentSignerBuilder(signatureAlgorithm).build(keyPair.getPrivate());
+        ContentSigner signer = contentSigner(signatureAlgorithm, keyPair.getPrivate());
         X509CertificateHolder holder = builder.build(signer);
         X509Certificate root = new JcaX509CertificateConverter().getCertificate(holder);
         return new CertificateBundle(signatureAlgorithm, new X509Certificate[]{root}, root, keyPair, alias);
@@ -196,7 +242,7 @@ public class CertificateBuilder
         {
             throw new IllegalArgumentException("Cannot sign certificate with issuer that does not have a private key.");
         }
-        ContentSigner signer = new JcaContentSignerBuilder(issuerSignAlgorithm).build(issuerPrivateKey);
+        ContentSigner signer = contentSigner(issuerSignAlgorithm, issuerPrivateKey);
         X509CertificateHolder holder = builder.build(signer);
         X509Certificate cert = new JcaX509CertificateConverter().getCertificate(holder);
         X509Certificate[] issuerPath = issuer.certificatePath();
@@ -213,9 +259,27 @@ public class CertificateBuilder
 
     private KeyPair generateKeyPair() throws GeneralSecurityException
     {
-        KeyPairGenerator keyGen = KeyPairGenerator.getInstance(algorithm);
+        // The JDK providers do not implement the post-quantum algorithms on the JDK versions Sidecar supports
+        KeyPairGenerator keyGen = isPostQuantum(algorithm)
+                                  ? KeyPairGenerator.getInstance(algorithm, BOUNCY_CASTLE)
+                                  : KeyPairGenerator.getInstance(algorithm);
         keyGen.initialize(algorithmParameterSpec, secureRandom());
         return keyGen.generateKeyPair();
+    }
+
+    private static ContentSigner contentSigner(String signatureAlgorithm, PrivateKey signingKey) throws OperatorCreationException
+    {
+        JcaContentSignerBuilder signerBuilder = new JcaContentSignerBuilder(signatureAlgorithm);
+        if (isPostQuantum(signatureAlgorithm))
+        {
+            signerBuilder.setProvider(BOUNCY_CASTLE);
+        }
+        return signerBuilder.build(signingKey);
+    }
+
+    private static boolean isPostQuantum(String algorithm)
+    {
+        return algorithm.toUpperCase(Locale.ROOT).startsWith("ML-DSA");
     }
 
     private JcaX509v3CertificateBuilder createCertBuilder(X500Name issuer, X500Name subject, KeyPair keyPair)

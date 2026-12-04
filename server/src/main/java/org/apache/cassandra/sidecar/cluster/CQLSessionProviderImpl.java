@@ -18,15 +18,8 @@
 
 package org.apache.cassandra.sidecar.cluster;
 
-import java.io.IOException;
-import java.io.InputStream;
 import java.net.InetSocketAddress;
-import java.nio.file.Files;
-import java.nio.file.Paths;
 import java.security.KeyStore;
-import java.security.KeyStoreException;
-import java.security.NoSuchAlgorithmException;
-import java.security.cert.CertificateException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -59,11 +52,12 @@ import org.apache.cassandra.sidecar.cluster.driver.SidecarLoadBalancingPolicy;
 import org.apache.cassandra.sidecar.common.server.CQLSessionProvider;
 import org.apache.cassandra.sidecar.common.server.utils.DriverUtils;
 import org.apache.cassandra.sidecar.config.DriverConfiguration;
-import org.apache.cassandra.sidecar.config.KeyStoreConfiguration;
 import org.apache.cassandra.sidecar.config.SidecarConfiguration;
 import org.apache.cassandra.sidecar.config.SslConfiguration;
 import org.apache.cassandra.sidecar.exceptions.CassandraUnavailableException;
 import org.apache.cassandra.sidecar.exceptions.ConfigurationException;
+import org.apache.cassandra.sidecar.tls.TlsEngineSettings;
+import org.apache.cassandra.sidecar.utils.SslUtils;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 import org.jetbrains.annotations.VisibleForTesting;
@@ -296,7 +290,8 @@ public class CQLSessionProviderImpl implements CQLSessionProvider
      * SSL connection, the driver only needs to provide the truststore, while Cassandra supplies its keystore for
      * validation. In the case of an mTLS connection, both the keystore and truststore are configured on the driver side.
      */
-    private SslContext createSslContext(SslConfiguration sslConfiguration)
+    @VisibleForTesting
+    static SslContext createSslContext(SslConfiguration sslConfiguration)
     {
         if (sslConfiguration == null || !sslConfiguration.enabled())
         {
@@ -306,14 +301,20 @@ public class CQLSessionProviderImpl implements CQLSessionProvider
         SslContextBuilder sslContextBuilder;
         try
         {
+            TlsEngineSettings tlsEngineSettings = TlsEngineSettings.from(sslConfiguration);
             sslContextBuilder = SslContextBuilder.forClient()
                                                  .protocols(sslConfiguration.secureTransportProtocols());
+            // Without the post-quantum related options, Netty keeps choosing the engine (OpenSSL when available)
+            if (!tlsEngineSettings.isDefault())
+            {
+                tlsEngineSettings.configure(sslContextBuilder);
+            }
 
             if (sslConfiguration.isKeystoreConfigured())
             {
-                KeyStore keyStore = createKeystore(sslConfiguration.keystore());
-                KeyManagerFactory kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-                kmf.init(keyStore, sslConfiguration.keystore().password().toCharArray());
+                KeyStore keyStore = SslUtils.loadKeyStore(sslConfiguration.keystore());
+                KeyManagerFactory kmf
+                = tlsEngineSettings.keyManagerFactory(keyStore, sslConfiguration.keystore().password().toCharArray());
                 sslContextBuilder.keyManager(kmf);
             }
 
@@ -321,27 +322,15 @@ public class CQLSessionProviderImpl implements CQLSessionProvider
             // but the user has not provided one, the default Java truststore is used.
             if (sslConfiguration.isTrustStoreConfigured())
             {
-                KeyStore truststore = createKeystore(sslConfiguration.truststore());
-                TrustManagerFactory tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-                tmf.init(truststore);
+                KeyStore truststore = SslUtils.loadKeyStore(sslConfiguration.truststore());
+                TrustManagerFactory tmf = tlsEngineSettings.trustManagerFactory(truststore);
                 sslContextBuilder.trustManager(tmf);
             }
-            return sslContextBuilder.build();
+            return tlsEngineSettings.wrap(sslContextBuilder.build());
         }
         catch (Exception e)
         {
             throw new ConfigurationException("Error creating SsLContext for Cassandra connections", e);
         }
-    }
-
-    private KeyStore createKeystore(KeyStoreConfiguration config)
-    throws KeyStoreException, IOException, CertificateException, NoSuchAlgorithmException
-    {
-        KeyStore keystore = KeyStore.getInstance(config.type());
-        try (InputStream inputStream = Files.newInputStream(Paths.get(config.path())))
-        {
-            keystore.load(inputStream, config.password().toCharArray());
-        }
-        return keystore;
     }
 }

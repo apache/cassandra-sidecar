@@ -229,11 +229,34 @@ schema_reporting:                            # Schema Reporting configuration
 #   - TLSv1.2
 #   - TLSv1.3
 #  cipher_suites: []
+#  # Optional JSSE provider that creates the TLS engine. When set, OpenSSL is not used, and the key and
+#  # trust managers come from this provider. BCJSSE (BouncyCastle, shipped with Sidecar and registered on demand)
+#  # adds post-quantum ML-DSA certificates and ML-KEM hybrid key exchange on JDK 11 and 17.
+#  jsse_provider: BCJSSE
+#  # Optional key exchange groups, in order of preference; peers use the first group they have in common.
+#  # Listing the post-quantum hybrid group first and classical groups after it protects connections with peers
+#  # that support it, without breaking the ones that do not. Supported by the OpenSSL engine and by BCJSSE.
+#  # With BCJSSE, keep the curves of your ECDSA certificates (for example secp256r1): BCJSSE disables the
+#  # ECDSA signature schemes whose curve is not listed here.
+#  named_groups:
+#   - X25519MLKEM768
+#   - x25519
+#   - secp256r1
+#  # Optional signature schemes, in order of preference. They select the certificates used in the handshake.
+#  # BCJSSE does not enable ML-DSA by default, so ML-DSA certificates require listing them. Keep classical
+#  # schemes after them so that clients without post-quantum support keep connecting. Requires jsse_provider.
+#  signature_schemes:
+#   - mldsa65
+#   - ecdsa_secp256r1_sha256
+#   - rsa_pss_rsae_sha256
 #  keystore:
 #    type: PKCS12
 #    path: "path/to/keystore.p12"
 #    password: password
 #    check_interval: 5m
+#    # Optional security provider that loads the store, for example BC (registered on demand).
+#    # A key store can hold a classical and an ML-DSA key: each client is served the certificate it supports.
+#    # provider: BC
 #  truststore:
 #    path: "path/to/truststore.p12"
 #    password: password

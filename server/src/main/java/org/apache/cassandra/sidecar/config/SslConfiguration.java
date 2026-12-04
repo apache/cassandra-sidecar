@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.sidecar.config;
 
+import java.util.Collections;
 import java.util.List;
 
 import org.apache.cassandra.sidecar.common.server.utils.SecondBoundConfiguration;
@@ -72,6 +73,52 @@ public interface SslConfiguration
      * @return the enabled SSL/TLS protocols
      */
     List<String> secureTransportProtocols();
+
+    /**
+     * Returns the name of the JSSE security provider that creates the TLS engine, or {@code null} to keep the
+     * default engine selection driven by {@link #preferOpenSSL()}.
+     *
+     * <p>When a provider is configured, the OpenSSL engine is not used: the {@link javax.net.ssl.SSLContext},
+     * the key managers and the trust managers are all created from this provider. The value {@code BCJSSE}
+     * selects the BouncyCastle JSSE provider, which is registered on demand. It supports post-quantum
+     * ML-DSA certificates and ML-KEM hybrid key exchange on JDKs that do not support them natively.
+     *
+     * @return the name of the JSSE provider, or {@code null} when the default engine selection applies
+     */
+    default String jsseProvider()
+    {
+        return null;
+    }
+
+    /**
+     * Returns the TLS key exchange groups (for example {@code X25519MLKEM768}, {@code X25519},
+     * {@code secp256r1}) to enable, in order of preference. An empty list keeps the engine defaults.
+     *
+     * <p>Peers negotiate the first group they have in common, so listing a post-quantum hybrid group first,
+     * followed by classical groups, enables post-quantum key exchange for peers that support it without
+     * breaking peers that do not.
+     *
+     * @return the enabled key exchange groups in order of preference, or an empty list for engine defaults
+     */
+    default List<String> namedGroups()
+    {
+        return Collections.emptyList();
+    }
+
+    /**
+     * Returns the TLS signature schemes (for example {@code mldsa65}, {@code ecdsa_secp256r1_sha256},
+     * {@code rsa_pss_rsae_sha256}) to enable, in order of preference. An empty list keeps the engine defaults.
+     *
+     * <p>Signature schemes decide which certificates can be used during the handshake. ML-DSA certificates
+     * require the ML-DSA schemes to be listed explicitly, because the BouncyCastle JSSE provider does not
+     * enable them by default. Only JDK engines (see {@link #jsseProvider()}) support this setting.
+     *
+     * @return the enabled signature schemes in order of preference, or an empty list for engine defaults
+     */
+    default List<String> signatureSchemes()
+    {
+        return Collections.emptyList();
+    }
 
     /**
      * @return {@code true} if the keystore is configured, and the {@link KeyStoreConfiguration#path()} and

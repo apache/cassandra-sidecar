@@ -44,6 +44,18 @@ public interface KeyStoreConfiguration
     String type();
 
     /**
+     * Returns the name of the security provider used to load the store, or {@code null} to use the first
+     * installed provider that supports the store {@link #type()}. The {@code BC} (BouncyCastle) provider is
+     * registered on demand when it is configured here, or when the store type is {@code BCFKS}.
+     *
+     * @return the name of the security provider used to load the store, or {@code null} for the default
+     */
+    default String provider()
+    {
+        return null;
+    }
+
+    /**
      * Returns the interval in which the key store will be checked for filesystem changes. Setting
      * this value to {@link SecondBoundConfiguration#ZERO} will disable reloading the store.
      *

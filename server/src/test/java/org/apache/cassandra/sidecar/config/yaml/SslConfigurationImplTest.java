@@ -18,9 +18,14 @@
 
 package org.apache.cassandra.sidecar.config.yaml;
 
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
+
+import org.apache.cassandra.sidecar.common.server.utils.SecondBoundConfiguration;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -44,5 +49,37 @@ class SslConfigurationImplTest
         assertThat(sslConfiguration.keystore()).isNull();
         assertThat(sslConfiguration.isTrustStoreConfigured()).isFalse();
         assertThat(sslConfiguration.truststore()).isNull();
+        assertThat(sslConfiguration.jsseProvider()).isNull();
+        assertThat(sslConfiguration.namedGroups()).isEmpty();
+        assertThat(sslConfiguration.signatureSchemes()).isEmpty();
+    }
+
+    @Test
+    void testBuilderCopiesPostQuantumOptions()
+    {
+        List<String> groups = new ArrayList<>(Arrays.asList("X25519MLKEM768", "x25519"));
+        List<String> schemes = new ArrayList<>(Arrays.asList("mldsa65", "ecdsa_secp256r1_sha256"));
+        SslConfigurationImpl sslConfiguration = SslConfigurationImpl.builder()
+                                                                    .jsseProvider("BCJSSE")
+                                                                    .namedGroups(groups)
+                                                                    .signatureSchemes(schemes)
+                                                                    .build();
+        groups.clear();
+        schemes.clear();
+        assertThat(sslConfiguration.jsseProvider()).isEqualTo("BCJSSE");
+        assertThat(sslConfiguration.namedGroups()).containsExactly("X25519MLKEM768", "x25519");
+        assertThat(sslConfiguration.signatureSchemes()).containsExactly("mldsa65", "ecdsa_secp256r1_sha256");
+    }
+
+    @Test
+    void testKeyStoreProviderDefaultsToNull()
+    {
+        assertThat(new KeyStoreConfigurationImpl().provider()).isNull();
+        assertThat(new KeyStoreConfigurationImpl("path", "password", "PKCS12").provider()).isNull();
+        assertThat(new KeyStoreConfigurationImpl("path", "password", "PKCS12", "BC", SecondBoundConfiguration.ZERO).provider())
+        .isEqualTo("BC");
+        // A blank provider, for example from a templated configuration, means no provider
+        assertThat(new KeyStoreConfigurationImpl("path", "password", "PKCS12", "  ", SecondBoundConfiguration.ZERO).provider())
+        .isNull();
     }
 }

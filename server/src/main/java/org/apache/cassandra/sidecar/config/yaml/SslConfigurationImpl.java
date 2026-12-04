@@ -63,6 +63,15 @@ public class SslConfigurationImpl implements SslConfiguration
     @JsonProperty(value = "accepted_protocols")
     protected final List<String> secureTransportProtocols;
 
+    @JsonProperty("jsse_provider")
+    protected final String jsseProvider;
+
+    @JsonProperty("named_groups")
+    protected final List<String> namedGroups;
+
+    @JsonProperty("signature_schemes")
+    protected final List<String> signatureSchemes;
+
     @JsonProperty("keystore")
     protected final KeyStoreConfiguration keystore;
 
@@ -84,6 +93,9 @@ public class SslConfigurationImpl implements SslConfiguration
         truststore = builder.truststore;
         cipherSuites = builder.cipherSuites;
         secureTransportProtocols = builder.secureTransportProtocols;
+        jsseProvider = builder.jsseProvider;
+        namedGroups = builder.namedGroups;
+        signatureSchemes = builder.signatureSchemes;
     }
 
     /**
@@ -190,6 +202,36 @@ public class SslConfigurationImpl implements SslConfiguration
      * {@inheritDoc}
      */
     @Override
+    @JsonProperty("jsse_provider")
+    public String jsseProvider()
+    {
+        return jsseProvider;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    @JsonProperty("named_groups")
+    public List<String> namedGroups()
+    {
+        return namedGroups;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
+    @JsonProperty("signature_schemes")
+    public List<String> signatureSchemes()
+    {
+        return signatureSchemes;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
     @JsonProperty("keystore")
     public KeyStoreConfiguration keystore()
     {
@@ -231,6 +273,9 @@ public class SslConfigurationImpl implements SslConfiguration
         protected String clientAuth = DEFAULT_CLIENT_AUTH;
         protected List<String> cipherSuites = Collections.emptyList();
         protected List<String> secureTransportProtocols = DEFAULT_SECURE_TRANSPORT_PROTOCOLS;
+        protected String jsseProvider = null;
+        protected List<String> namedGroups = Collections.emptyList();
+        protected List<String> signatureSchemes = Collections.emptyList();
         protected KeyStoreConfiguration keystore = null;
         protected KeyStoreConfiguration truststore = null;
 
@@ -308,6 +353,39 @@ public class SslConfigurationImpl implements SslConfiguration
         public Builder secureTransportProtocols(List<String> secureTransportProtocols)
         {
             return update(b -> b.secureTransportProtocols = new ArrayList<>(secureTransportProtocols));
+        }
+
+        /**
+         * Sets the {@code jsseProvider} and returns a reference to this Builder enabling method chaining.
+         *
+         * @param jsseProvider the {@code jsseProvider} to set
+         * @return a reference to this Builder
+         */
+        public Builder jsseProvider(String jsseProvider)
+        {
+            return update(b -> b.jsseProvider = jsseProvider);
+        }
+
+        /**
+         * Sets the {@code namedGroups} and returns a reference to this Builder enabling method chaining.
+         *
+         * @param namedGroups the {@code namedGroups} to set
+         * @return a reference to this Builder
+         */
+        public Builder namedGroups(List<String> namedGroups)
+        {
+            return update(b -> b.namedGroups = new ArrayList<>(namedGroups));
+        }
+
+        /**
+         * Sets the {@code signatureSchemes} and returns a reference to this Builder enabling method chaining.
+         *
+         * @param signatureSchemes the {@code signatureSchemes} to set
+         * @return a reference to this Builder
+         */
+        public Builder signatureSchemes(List<String> signatureSchemes)
+        {
+            return update(b -> b.signatureSchemes = new ArrayList<>(signatureSchemes));
         }
 
         /**

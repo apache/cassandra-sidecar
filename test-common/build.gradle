@@ -47,6 +47,6 @@ dependencies {
     testFixturesImplementation('org.javassist:javassist:3.28.0-GA')
 
     // Bouncycastle dependencies for test certificate provisioning
-    testFixturesImplementation(group: 'org.bouncycastle', name: 'bcprov-jdk18on', version: '1.78')
-    testFixturesImplementation(group: 'org.bouncycastle', name: 'bcpkix-jdk18on', version: '1.78')
+    testFixturesImplementation(group: 'org.bouncycastle', name: 'bcprov-jdk18on', version: "${project.bouncyCastleVersion}")
+    testFixturesImplementation(group: 'org.bouncycastle', name: 'bcpkix-jdk18on', version: "${project.bouncyCastleVersion}")
 }
