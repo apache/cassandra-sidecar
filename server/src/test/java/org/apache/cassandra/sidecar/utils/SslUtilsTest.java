@@ -23,7 +23,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.Security;
+import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 import javax.net.ssl.TrustManagerFactory;
 import javax.net.ssl.X509TrustManager;
 
@@ -31,6 +33,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import io.netty.handler.ssl.OpenSsl;
 import io.vertx.core.net.JksOptions;
 import io.vertx.core.net.KeyStoreOptions;
 import io.vertx.core.net.PfxOptions;
@@ -39,6 +42,7 @@ import org.apache.cassandra.sidecar.common.server.utils.SecondBoundConfiguration
 import org.apache.cassandra.sidecar.config.KeyStoreConfiguration;
 import org.apache.cassandra.sidecar.config.yaml.KeyStoreConfigurationImpl;
 import org.apache.cassandra.sidecar.config.yaml.SslConfigurationImpl;
+import org.apache.cassandra.sidecar.exceptions.ConfigurationException;
 import org.apache.cassandra.sidecar.tls.ProviderKeyCertOptions;
 import org.apache.cassandra.sidecar.tls.ProviderTrustOptions;
 import org.apache.cassandra.sidecar.tls.SecurityProviders;
@@ -46,7 +50,10 @@ import org.apache.cassandra.sidecar.tls.TlsEngineSettings;
 import org.apache.cassandra.testing.utils.tls.CertificateBuilder;
 import org.apache.cassandra.testing.utils.tls.CertificateBundle;
 
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatNoException;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Unit tests for {@link SslUtils}
@@ -58,6 +65,7 @@ class SslUtilsTest
     @TempDir
     static Path stores;
 
+    static Path ecKeyStore;
     static Path pqKeyStore;
     static Path dualKeyStore;
 
@@ -70,8 +78,44 @@ class SslUtilsTest
                                                            .mlDsa65Algorithm().buildSelfSigned();
         CertificateBundle ec = new CertificateBuilder().subject("CN=localhost").ecp256Algorithm().buildIssuedBy(ecRoot);
         CertificateBundle pq = new CertificateBuilder().subject("CN=localhost").mlDsa65Algorithm().buildIssuedBy(pqRoot);
+        ecKeyStore = keyStore("ec", ec);
         pqKeyStore = keyStore("pq", pq);
         dualKeyStore = keyStore("dual", ec, pq);
+    }
+
+    @Test
+    void openSslEngineRejectsKeyStoreWithOnlyPostQuantumKeys()
+    {
+        assumeTrue(OpenSsl.isAvailable(), "OpenSSL is not available");
+        TlsEngineSettings openSsl = TlsEngineSettings.from(SslConfigurationImpl.builder().enabled(true).build());
+
+        assertThatThrownBy(() -> SslUtils.validateKeyStoreForEngine(store(pqKeyStore), openSsl))
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessageContaining("The OpenSSL engine cannot use the post-quantum keys")
+        .hasMessageContaining("ssl.jsse_provider");
+        // The classical key can still be served, so a dual key store only logs a warning
+        assertThatNoException().isThrownBy(() -> SslUtils.validateKeyStoreForEngine(store(dualKeyStore), openSsl));
+        assertThatNoException().isThrownBy(() -> SslUtils.validateKeyStoreForEngine(store(ecKeyStore), openSsl));
+    }
+
+    @Test
+    void bouncyCastleEngineAcceptsPostQuantumKeysWithPostQuantumSignatureSchemes()
+    {
+        TlsEngineSettings bouncyCastle = TlsEngineSettings.from(bouncyCastleSsl(Arrays.asList("mldsa65", "ecdsa_secp256r1_sha256")));
+        assertThatNoException().isThrownBy(() -> SslUtils.validateKeyStoreForEngine(store(pqKeyStore), bouncyCastle));
+        assertThatNoException().isThrownBy(() -> SslUtils.validateKeyStoreForEngine(store(dualKeyStore), bouncyCastle));
+    }
+
+    @Test
+    void bouncyCastleEngineRejectsPostQuantumOnlyKeyStoreWithoutPostQuantumSignatureSchemes()
+    {
+        // The BouncyCastle JSSE provider does not enable the ML-DSA signature schemes by default
+        TlsEngineSettings bouncyCastle = TlsEngineSettings.from(bouncyCastleSsl());
+        assertThatThrownBy(() -> SslUtils.validateKeyStoreForEngine(store(pqKeyStore), bouncyCastle))
+        .isInstanceOf(ConfigurationException.class)
+        .hasMessageContaining("ssl.signature_schemes does not list any post-quantum signature scheme");
+        // The classical key of a dual key store can still be served
+        assertThatNoException().isThrownBy(() -> SslUtils.validateKeyStoreForEngine(store(dualKeyStore), bouncyCastle));
     }
 
     @Test
@@ -83,6 +127,30 @@ class SslUtilsTest
         TrustManagerFactory factory = bouncyCastle.trustManagerFactory(SslUtils.loadKeyStore(store(dualKeyStore)));
         X509TrustManager trustManager = (X509TrustManager) factory.getTrustManagers()[0];
         assertThat(trustManager.getAcceptedIssuers()).hasSize(2);
+    }
+
+    @Test
+    void recognizesPostQuantumAlgorithms()
+    {
+        assertThat(SslUtils.isPostQuantumSignatureAlgorithm("ML-DSA-44")).isTrue();
+        assertThat(SslUtils.isPostQuantumSignatureAlgorithm("ML-DSA-65")).isTrue();
+        assertThat(SslUtils.isPostQuantumSignatureAlgorithm("ML-DSA-87")).isTrue();
+        assertThat(SslUtils.isPostQuantumSignatureAlgorithm("ML-DSA")).isTrue();
+        assertThat(SslUtils.isPostQuantumSignatureAlgorithm("SLH-DSA-SHA2-128S")).isTrue();
+        // Reported as an object identifier when no installed provider recognizes the key
+        assertThat(SslUtils.isPostQuantumSignatureAlgorithm("2.16.840.1.101.3.4.3.18")).isTrue();
+        assertThat(SslUtils.isPostQuantumSignatureAlgorithm("2.16.840.1.101.3.4.3.17")).isTrue();
+        assertThat(SslUtils.isPostQuantumSignatureAlgorithm("2.16.840.1.101.3.4.3.19")).isTrue();
+        assertThat(SslUtils.isPostQuantumSignatureAlgorithm("2.16.840.1.101.3.4.3.31")).isTrue();
+        assertThat(SslUtils.isPostQuantumSignatureAlgorithm("2.16.840.1.101.3.4.3.34")).isTrue();
+        // The same arc holds the classical DSA, ECDSA, and RSA signature algorithms with SHA-2 and SHA-3
+        assertThat(SslUtils.isPostQuantumSignatureAlgorithm("2.16.840.1.101.3.4.3.2")).isFalse();
+        assertThat(SslUtils.isPostQuantumSignatureAlgorithm("2.16.840.1.101.3.4.3.10")).isFalse();
+        assertThat(SslUtils.isPostQuantumSignatureAlgorithm("2.16.840.1.101.3.4.3.16")).isFalse();
+        assertThat(SslUtils.isPostQuantumSignatureAlgorithm("2.16.840.1.101.3.4.3.35")).isFalse();
+        assertThat(SslUtils.isPostQuantumSignatureAlgorithm("EC")).isFalse();
+        assertThat(SslUtils.isPostQuantumSignatureAlgorithm("RSA")).isFalse();
+        assertThat(SslUtils.isPostQuantumSignatureAlgorithm("Ed25519")).isFalse();
     }
 
     @Test
@@ -178,9 +246,15 @@ class SslUtilsTest
 
     private static SslConfigurationImpl bouncyCastleSsl()
     {
+        return bouncyCastleSsl(Collections.emptyList());
+    }
+
+    private static SslConfigurationImpl bouncyCastleSsl(List<String> signatureSchemes)
+    {
         return SslConfigurationImpl.builder()
                                    .enabled(true)
                                    .jsseProvider(SecurityProviders.BOUNCY_CASTLE_JSSE)
+                                   .signatureSchemes(signatureSchemes)
                                    .build();
     }
 
