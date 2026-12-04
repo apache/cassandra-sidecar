@@ -23,6 +23,7 @@ import java.io.IOException;
 import java.security.KeyStore;
 import java.security.KeyStoreException;
 import java.security.NoSuchAlgorithmException;
+import java.security.NoSuchProviderException;
 import java.security.cert.CertificateException;
 import java.util.Objects;
 import java.util.function.Function;
@@ -32,10 +33,14 @@ import javax.net.ssl.X509KeyManager;
 import io.vertx.core.Vertx;
 import io.vertx.core.net.JksOptions;
 import io.vertx.core.net.KeyCertOptions;
+import io.vertx.core.net.KeyStoreOptions;
+import io.vertx.core.net.KeyStoreOptionsBase;
 import io.vertx.core.net.PfxOptions;
 import io.vertx.core.net.SSLOptions;
-import io.vertx.core.net.TrustOptions;
 import org.apache.cassandra.sidecar.config.KeyStoreConfiguration;
+import org.apache.cassandra.sidecar.tls.SecurityProviders;
+import org.jetbrains.annotations.Nullable;
+import org.jetbrains.annotations.VisibleForTesting;
 
 /**
  * Utility class for SSL related operations
@@ -56,16 +61,36 @@ public class SslUtils
                                                                             IOException,
                                                                             CertificateException
     {
+        loadKeyStore(config);
+    }
+
+    /**
+     * Loads the key store or trust store described by {@code config}. The provider needed by the store is
+     * registered first (see {@link SecurityProviders#ensureInstalledFor(KeyStoreConfiguration)}).
+     *
+     * @param config the key store or trust store configuration
+     * @return the loaded store
+     * @throws KeyStoreException        when there is an error accessing the store
+     * @throws NoSuchAlgorithmException when the store type algorithm is not available
+     * @throws IOException              when an IO exception occurs
+     * @throws CertificateException     when a problem was encountered with the certificate
+     */
+    public static KeyStore loadKeyStore(KeyStoreConfiguration config) throws KeyStoreException,
+                                                                             NoSuchAlgorithmException,
+                                                                             IOException,
+                                                                             CertificateException
+    {
         Objects.requireNonNull(config, "config must be provided");
+        SecurityProviders.ensureInstalledFor(config);
 
         KeyStore ks;
 
         if (config.type() != null)
-            ks = KeyStore.getInstance(config.type());
+            ks = keyStoreInstance(config.type(), config.provider());
         else if (config.path().endsWith("p12"))
-            ks = KeyStore.getInstance("PKCS12");
+            ks = keyStoreInstance("PKCS12", config.provider());
         else if (config.path().endsWith("jks"))
-            ks = KeyStore.getInstance("JKS");
+            ks = keyStoreInstance("JKS", config.provider());
         else
             throw new IllegalArgumentException("Unrecognized keystore format extension: "
                                                + config.path().substring(config.path().length() - 3));
@@ -73,45 +98,60 @@ public class SslUtils
         {
             ks.load(keystore, config.password().toCharArray());
         }
+        return ks;
     }
 
     public static void setKeyStoreConfiguration(SSLOptions options, KeyStoreConfiguration keystore, long timestamp)
     {
-        KeyCertOptions keyCertOptions;
-        switch (keystore.type())
-        {
-            case "JKS":
-                keyCertOptions = new JksOptions().setPath(keystore.path()).setPassword(keystore.password());
-                break;
-
-            case "PKCS12":
-                keyCertOptions = new PfxOptions().setPath(keystore.path()).setPassword(keystore.password());
-                break;
-
-            default:
-                throw new UnsupportedOperationException("KeyStore with type " + keystore.type() + " is not supported");
-        }
-        options.setKeyCertOptions(new WrappedKeyCertOptions(timestamp, keyCertOptions));
+        options.setKeyCertOptions(new WrappedKeyCertOptions(timestamp, storeOptions(keystore, "KeyStore")));
     }
 
     public static void setTrustStoreConfiguration(SSLOptions options, KeyStoreConfiguration truststore)
     {
-        TrustOptions keyCertOptions;
-        switch (truststore.type())
+        options.setTrustOptions(storeOptions(truststore, "TrustStore"));
+    }
+
+    /**
+     * Returns the Vert.x options that load the store. JKS and PKCS12 stores without an explicit provider keep
+     * using {@link JksOptions} and {@link PfxOptions}; any other store type, or a store with an explicit
+     * provider, uses the generic {@link KeyStoreOptions}.
+     */
+    private static KeyStoreOptionsBase storeOptions(KeyStoreConfiguration config, String storeName)
+    {
+        SecurityProviders.ensureInstalledFor(config);
+        String type = config.type();
+        if (config.provider() == null && "JKS".equals(type))
         {
-            case "JKS":
-                keyCertOptions = new JksOptions().setPath(truststore.path()).setPassword(truststore.password());
-                break;
-
-            case "PKCS12":
-                keyCertOptions = new PfxOptions().setPath(truststore.path()).setPassword(truststore.password());
-                break;
-
-            default:
-                throw new UnsupportedOperationException("TrustStore with type " + truststore.type()
-                                                        + " is not supported");
+            return new JksOptions().setPath(config.path()).setPassword(config.password());
         }
-        options.setTrustOptions(keyCertOptions);
+        if (config.provider() == null && "PKCS12".equals(type))
+        {
+            return new PfxOptions().setPath(config.path()).setPassword(config.password());
+        }
+        if (type == null || type.trim().isEmpty())
+        {
+            throw new UnsupportedOperationException(storeName + " with type " + type + " is not supported");
+        }
+        return new KeyStoreOptions().setType(type)
+                                    .setProvider(config.provider())
+                                    .setPath(config.path())
+                                    .setPassword(config.password());
+    }
+
+    private static KeyStore keyStoreInstance(String type, @Nullable String provider) throws KeyStoreException
+    {
+        if (provider == null)
+        {
+            return KeyStore.getInstance(type);
+        }
+        try
+        {
+            return KeyStore.getInstance(type, provider);
+        }
+        catch (NoSuchProviderException e)
+        {
+            throw new KeyStoreException("Security provider " + provider + " is not installed", e);
+        }
     }
 
     /**
@@ -138,6 +178,15 @@ public class SslUtils
         public KeyCertOptions copy()
         {
             return new WrappedKeyCertOptions(timestamp, delegate.copy());
+        }
+
+        /**
+         * @return the wrapped key cert options
+         */
+        @VisibleForTesting
+        KeyCertOptions delegate()
+        {
+            return delegate;
         }
 
         @Override

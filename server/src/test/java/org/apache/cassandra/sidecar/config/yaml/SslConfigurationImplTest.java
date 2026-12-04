@@ -22,6 +22,8 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 
+import org.apache.cassandra.sidecar.common.server.utils.SecondBoundConfiguration;
+
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
@@ -44,5 +46,17 @@ class SslConfigurationImplTest
         assertThat(sslConfiguration.keystore()).isNull();
         assertThat(sslConfiguration.isTrustStoreConfigured()).isFalse();
         assertThat(sslConfiguration.truststore()).isNull();
+    }
+
+    @Test
+    void testKeyStoreProviderDefaultsToNull()
+    {
+        assertThat(new KeyStoreConfigurationImpl().provider()).isNull();
+        assertThat(new KeyStoreConfigurationImpl("path", "password", "PKCS12").provider()).isNull();
+        assertThat(new KeyStoreConfigurationImpl("path", "password", "PKCS12", "BC", SecondBoundConfiguration.ZERO).provider())
+        .isEqualTo("BC");
+        // A blank provider, for example from a templated configuration, means no provider
+        assertThat(new KeyStoreConfigurationImpl("path", "password", "PKCS12", "  ", SecondBoundConfiguration.ZERO).provider())
+        .isNull();
     }
 }
