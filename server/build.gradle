@@ -137,6 +137,12 @@ dependencies {
     // openSSL native libraries for macOS x86-64 architectures
     implementation(group: 'io.netty', name: 'netty-tcnative-boringssl-static', version: "${project.boringSslVersion}", classifier: 'osx-x86_64')
 
+    // BouncyCastle JCA and JSSE providers. They are only registered when the SSL configuration asks for them
+    // (ssl.jsse_provider: BCJSSE, or a keystore provider of BC), and provide post-quantum TLS support
+    // (ML-DSA certificates and ML-KEM hybrid key exchange) on JDKs that do not offer it natively.
+    implementation(group: 'org.bouncycastle', name: 'bcprov-jdk18on', version: "${project.bouncyCastleVersion}")
+    implementation(group: 'org.bouncycastle', name: 'bctls-jdk18on', version: "${project.bouncyCastleVersion}")
+
     // DataHub client is used to convert and report Cassandra schema on a periodic basis
     implementation(group: 'io.acryl', name: 'datahub-client', version: '0.15.0-3')
     
