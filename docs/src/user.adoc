@@ -306,14 +306,28 @@ This section of the `sidecar.yaml` file is used to configure TLS/SSL for Cassand
 * `client_auth`: This value defines how to enable mutual TLS. Valid options are `NONE`, `REQUEST`, `REQUIRED`. Default value is `NONE`.
 * `accepted_protocols`: This defines a list of all the accepted TLS protocols to use. By default, we use `TLSv1.2`, and `TLSv1.3`.
 * `cipher_suites`: Defines the cipher suites to use for TLS/SSL connections.
+* `jsse_provider`: Optional name of the JSSE security provider that creates the TLS engine. When set, OpenSSL is not used, and the key managers and trust managers are created from this provider. `BCJSSE` selects the BouncyCastle JSSE provider, which ships with Cassandra Sidecar and is registered on demand. It supports post-quantum ML-DSA certificates and ML-KEM hybrid key exchange on JDK 11 and 17. Not set by default.
+* `named_groups`: Optional list of TLS key exchange groups, in order of preference, for example `X25519MLKEM768`, `x25519`, `secp256r1`. Peers use the first group they have in common, so listing the post-quantum hybrid group first protects connections with peers that support it without breaking the others. Supported by the OpenSSL engine and by `BCJSSE`. With `BCJSSE`, keep the curves of your ECDSA certificates in the list, because `BCJSSE` disables the ECDSA signature schemes whose curve is not an enabled group. Empty by default, which keeps the engine defaults.
+* `signature_schemes`: Optional list of TLS signature schemes, in order of preference, for example `mldsa65`, `ecdsa_secp256r1_sha256`, `rsa_pss_rsae_sha256`. The signature schemes select the certificates used in the handshake. `BCJSSE` does not enable the ML-DSA schemes by default, so they must be listed to use ML-DSA certificates. Requires `jsse_provider`. Empty by default, which keeps the engine defaults.
 * `keystore`: Defines the keystore parameters for TLS/SSL.
-** `type`: This defines the type of keystore to use. Any Java keystore format is a valid value, such as `JKS`, `PKCS12`, etc.
+** `type`: This defines the type of keystore to use. Any Java keystore format is a valid value, such as `JKS`, `PKCS12`, `BCFKS`, etc.
 ** `path`: This is the path on disk where the keystore file is located.
 ** `password`: This is the password used to access the keystore.
+** `provider`: Optional name of the security provider that loads the keystore, for example `BC`. The BouncyCastle provider is registered on demand when it is configured here or when the type is `BCFKS`.
 ** `check_interval`: This defines how often the keystore will be checked for changes in the filesystem.
 * `truststore`: Defines the truststore parameters for TLS/SSL.
 ** `path`: The path on disk where the truststore file is located.
 ** `password`: The password used to access the truststore.
+** `type` and `provider`: The same as for the keystore.
+
+#### Post-quantum TLS
+
+Classical and post-quantum TLS can be used side by side:
+
+* *Hybrid key exchange* (ML-KEM): list a hybrid group such as `X25519MLKEM768` first in `named_groups`, followed by classical groups. Peers without post-quantum support keep negotiating a classical group. No certificate change is needed.
+* *ML-DSA certificates*: set `jsse_provider: BCJSSE`, put a classical key and an ML-DSA key in the same keystore, put both the classical and the post-quantum certificate authorities in the truststore, and list the ML-DSA schemes first in `signature_schemes`, followed by classical schemes. Each peer is served the certificate it can verify, and client certificates of both kinds are accepted. Identities, such as SPIFFE identities, are extracted from either kind of certificate in the same way. Each ML-DSA parameter set is a separate signature scheme, so `signature_schemes` must list the scheme of every parameter set in use (`mldsa44`, `mldsa65` or `mldsa87`), including the parameter sets of the certificate authorities. Startup only checks that some post-quantum scheme is listed, so a missing scheme shows up as a failed handshake.
+* The OpenSSL engine cannot serve ML-DSA keys. When the OpenSSL engine is used, Cassandra Sidecar refuses to start if the server keystore holds only ML-DSA keys; with the default JDK engine it logs a warning. Set `jsse_provider: BCJSSE` to serve ML-DSA certificates.
+* Post-quantum key exchange and signatures require TLS 1.3.
 
 [[access-control]]
 ### access_control
