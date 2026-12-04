@@ -28,13 +28,13 @@ import org.slf4j.LoggerFactory;
 import com.google.inject.Singleton;
 import io.vertx.core.http.ClientAuth;
 import io.vertx.core.http.HttpServerOptions;
-import io.vertx.core.net.OpenSSLEngineOptions;
 import io.vertx.core.net.SSLOptions;
 import io.vertx.core.net.TrafficShapingOptions;
 import org.apache.cassandra.sidecar.config.ServiceConfiguration;
 import org.apache.cassandra.sidecar.config.SidecarConfiguration;
 import org.apache.cassandra.sidecar.config.SslConfiguration;
 import org.apache.cassandra.sidecar.config.TrafficShapingConfiguration;
+import org.apache.cassandra.sidecar.tls.TlsEngineSettings;
 import org.apache.cassandra.sidecar.utils.SslUtils;
 
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
@@ -81,15 +81,7 @@ public class HttpServerOptionsProvider implements Function<SidecarConfiguration,
                 options.addEnabledCipherSuite(cipherSuite);
             }
 
-            if (ssl.preferOpenSSL() && OpenSSLEngineOptions.isAvailable())
-            {
-                LOGGER.info("Using OpenSSL for encryption");
-                options.setSslEngineOptions(new OpenSSLEngineOptions().setSessionCacheEnabled(true));
-            }
-            else
-            {
-                LOGGER.warn("OpenSSL not enabled, using JDK for TLS");
-            }
+            SslUtils.configureEngine(options, TlsEngineSettings.from(ssl), null);
 
             configureSSLOptions(options.getSslOptions(), ssl, 0);
         }
@@ -123,7 +115,7 @@ public class HttpServerOptionsProvider implements Function<SidecarConfiguration,
      */
     protected void configureKeyStore(SSLOptions options, SslConfiguration ssl, long timestamp)
     {
-        SslUtils.setKeyStoreConfiguration(options, ssl.keystore(), timestamp);
+        SslUtils.setKeyStoreConfiguration(options, ssl.keystore(), TlsEngineSettings.from(ssl), timestamp);
     }
 
     /**
@@ -136,7 +128,7 @@ public class HttpServerOptionsProvider implements Function<SidecarConfiguration,
     {
         if (ssl.isTrustStoreConfigured())
         {
-            SslUtils.setTrustStoreConfiguration(options, ssl.truststore());
+            SslUtils.setTrustStoreConfiguration(options, ssl.truststore(), TlsEngineSettings.from(ssl));
         }
     }
 

@@ -193,6 +193,36 @@ class SidecarConfigurationTest
         Path yamlPath = yaml("config/sidecar_ssl.yaml");
         SidecarConfiguration config = SidecarConfigurationImpl.readYamlConfiguration(yamlPath);
         validateMultipleInstancesSidecarConfiguration(config, true);
+
+        // The post-quantum related options are absent, so they keep their defaults
+        SslConfiguration ssl = config.sslConfiguration();
+        assertThat(ssl.jsseProvider()).isNull();
+        assertThat(ssl.namedGroups()).isEmpty();
+        assertThat(ssl.signatureSchemes()).isEmpty();
+        assertThat(ssl.keystore().provider()).isNull();
+        assertThat(ssl.truststore().provider()).isNull();
+    }
+
+    @Test
+    void testPostQuantumSslConfiguration() throws IOException
+    {
+        Path yamlPath = yaml("config/sidecar_ssl_post_quantum.yaml");
+        SidecarConfiguration config = SidecarConfigurationImpl.readYamlConfiguration(yamlPath);
+
+        SslConfiguration ssl = config.sslConfiguration();
+        assertThat(ssl).isNotNull();
+        assertThat(ssl.enabled()).isTrue();
+        assertThat(ssl.preferOpenSSL()).isTrue();
+        assertThat(ssl.clientAuth()).isEqualTo("REQUIRED");
+        assertThat(ssl.secureTransportProtocols()).containsExactly("TLSv1.3");
+        assertThat(ssl.jsseProvider()).isEqualTo("BCJSSE");
+        assertThat(ssl.namedGroups()).containsExactly("X25519MLKEM768", "x25519", "secp256r1");
+        assertThat(ssl.signatureSchemes()).containsExactly("mldsa65", "ecdsa_secp256r1_sha256");
+        assertThat(ssl.keystore().type()).isEqualTo("PKCS12");
+        assertThat(ssl.keystore().provider()).isEqualTo("BC");
+        assertThat(ssl.keystore().checkInterval().toSeconds()).isEqualTo(300);
+        assertThat(ssl.truststore().type()).isEqualTo("BCFKS");
+        assertThat(ssl.truststore().provider()).isNull();
     }
 
     @Test

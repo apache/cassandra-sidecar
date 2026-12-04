@@ -24,6 +24,8 @@ import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.Security;
 import java.util.Collections;
+import javax.net.ssl.TrustManagerFactory;
+import javax.net.ssl.X509TrustManager;
 
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -36,7 +38,11 @@ import io.vertx.core.net.SSLOptions;
 import org.apache.cassandra.sidecar.common.server.utils.SecondBoundConfiguration;
 import org.apache.cassandra.sidecar.config.KeyStoreConfiguration;
 import org.apache.cassandra.sidecar.config.yaml.KeyStoreConfigurationImpl;
+import org.apache.cassandra.sidecar.config.yaml.SslConfigurationImpl;
+import org.apache.cassandra.sidecar.tls.ProviderKeyCertOptions;
+import org.apache.cassandra.sidecar.tls.ProviderTrustOptions;
 import org.apache.cassandra.sidecar.tls.SecurityProviders;
+import org.apache.cassandra.sidecar.tls.TlsEngineSettings;
 import org.apache.cassandra.testing.utils.tls.CertificateBuilder;
 import org.apache.cassandra.testing.utils.tls.CertificateBundle;
 
@@ -53,14 +59,30 @@ class SslUtilsTest
     static Path stores;
 
     static Path pqKeyStore;
+    static Path dualKeyStore;
 
     @BeforeAll
     static void createKeyStores() throws Exception
     {
+        CertificateBundle ecRoot = new CertificateBuilder().subject("CN=EC CA").isCertificateAuthority(true)
+                                                           .ecp256Algorithm().buildSelfSigned();
         CertificateBundle pqRoot = new CertificateBuilder().subject("CN=PQ CA").isCertificateAuthority(true)
                                                            .mlDsa65Algorithm().buildSelfSigned();
+        CertificateBundle ec = new CertificateBuilder().subject("CN=localhost").ecp256Algorithm().buildIssuedBy(ecRoot);
         CertificateBundle pq = new CertificateBuilder().subject("CN=localhost").mlDsa65Algorithm().buildIssuedBy(pqRoot);
         pqKeyStore = keyStore("pq", pq);
+        dualKeyStore = keyStore("dual", ec, pq);
+    }
+
+    @Test
+    void bouncyCastleTrustManagersTrustTheCertificatesOfKeyEntries() throws Exception
+    {
+        // A trust store that is also a key store, as when truststore.path points to the key store. The trust
+        // managers must not try to read the private keys, whose password they do not know.
+        TlsEngineSettings bouncyCastle = TlsEngineSettings.from(bouncyCastleSsl());
+        TrustManagerFactory factory = bouncyCastle.trustManagerFactory(SslUtils.loadKeyStore(store(dualKeyStore)));
+        X509TrustManager trustManager = (X509TrustManager) factory.getTrustManagers()[0];
+        assertThat(trustManager.getAcceptedIssuers()).hasSize(2);
     }
 
     @Test
@@ -71,6 +93,13 @@ class SslUtilsTest
         SslUtils.setTrustStoreConfiguration(options, new KeyStoreConfigurationImpl("ts.p12", PASSWORD, "PKCS12"));
         assertThat(delegateOf(options)).isExactlyInstanceOf(JksOptions.class);
         assertThat(options.getTrustOptions()).isExactlyInstanceOf(PfxOptions.class);
+
+        // Default engine settings keep the JVM default key and trust managers
+        TlsEngineSettings defaults = TlsEngineSettings.from(SslConfigurationImpl.builder().enabled(true).build());
+        SslUtils.setKeyStoreConfiguration(options, new KeyStoreConfigurationImpl("ks.p12", PASSWORD, "PKCS12"), defaults, 0);
+        SslUtils.setTrustStoreConfiguration(options, new KeyStoreConfigurationImpl("ts.jks", PASSWORD, "JKS"), defaults);
+        assertThat(delegateOf(options)).isExactlyInstanceOf(PfxOptions.class);
+        assertThat(options.getTrustOptions()).isExactlyInstanceOf(JksOptions.class);
     }
 
     @Test
@@ -86,6 +115,35 @@ class SslUtilsTest
         assertThat(keyStoreOptions.getType()).isEqualTo("PKCS12");
         assertThat(keyStoreOptions.getProvider()).isEqualTo(SecurityProviders.BOUNCY_CASTLE);
         assertThat(Security.getProvider(SecurityProviders.BOUNCY_CASTLE)).isNotNull();
+    }
+
+    @Test
+    void jsseProviderWrapsTheStoreOptions()
+    {
+        TlsEngineSettings bouncyCastle = TlsEngineSettings.from(bouncyCastleSsl());
+        SSLOptions options = new SSLOptions();
+        SslUtils.setKeyStoreConfiguration(options, store(dualKeyStore), bouncyCastle, 0);
+        SslUtils.setTrustStoreConfiguration(options, store(dualKeyStore), bouncyCastle);
+        assertThat(delegateOf(options)).isInstanceOf(ProviderKeyCertOptions.class);
+        assertThat(options.getTrustOptions()).isInstanceOf(ProviderTrustOptions.class);
+    }
+
+    @Test
+    void reloadIsDetectedForProviderBackedKeyStores()
+    {
+        TlsEngineSettings bouncyCastle = TlsEngineSettings.from(bouncyCastleSsl());
+        SSLOptions startup = new SSLOptions();
+        SSLOptions sameFile = new SSLOptions();
+        SSLOptions changedFile = new SSLOptions();
+        SslUtils.setKeyStoreConfiguration(startup, store(dualKeyStore), bouncyCastle, 0);
+        // A new TlsEngineSettings instance, as created on every reload
+        SslUtils.setKeyStoreConfiguration(sameFile, store(dualKeyStore), TlsEngineSettings.from(bouncyCastleSsl()), 0);
+        SslUtils.setKeyStoreConfiguration(changedFile, store(dualKeyStore), bouncyCastle, 42);
+
+        assertThat(sameFile.getKeyCertOptions()).isEqualTo(startup.getKeyCertOptions());
+        assertThat(sameFile.getKeyCertOptions().hashCode()).isEqualTo(startup.getKeyCertOptions().hashCode());
+        assertThat(changedFile.getKeyCertOptions()).isNotEqualTo(startup.getKeyCertOptions());
+        assertThat(startup.getKeyCertOptions().copy()).isEqualTo(startup.getKeyCertOptions());
     }
 
     @Test
@@ -116,6 +174,14 @@ class SslUtilsTest
         // SslUtils wraps key cert options to track the key store modification time
         SslUtils.WrappedKeyCertOptions wrapped = (SslUtils.WrappedKeyCertOptions) options.getKeyCertOptions();
         return wrapped.delegate();
+    }
+
+    private static SslConfigurationImpl bouncyCastleSsl()
+    {
+        return SslConfigurationImpl.builder()
+                                   .enabled(true)
+                                   .jsseProvider(SecurityProviders.BOUNCY_CASTLE_JSSE)
+                                   .build();
     }
 
     private static KeyStoreConfigurationImpl store(Path path)
