@@ -262,6 +262,34 @@ class RestartJobTest
     }
 
     @Test
+    void testCancelAfterTheStopIsRequestedResumesTheRestartOnRetry() throws Exception
+    {
+        when(healthChecker.isHealthy(any(), eq(nodeId))).thenReturn(true);
+        stubLifecycle(CassandraState.RUNNING);
+        RestartJob job = createJob();
+        when(lifecycleManager.updateDesiredState(eq(INSTANCE_HOST), eq(CassandraState.STOPPED)))
+        .thenAnswer(inv -> {
+            converge(CassandraState.STOPPED);
+            job.cancel();
+            return info();
+        });
+        AtomicInteger startRequests = new AtomicInteger();
+        when(lifecycleManager.updateDesiredState(eq(INSTANCE_HOST), eq(CassandraState.RUNNING)))
+        .thenAnswer(inv -> {
+            converge(CassandraState.RUNNING);
+            startRequests.incrementAndGet();
+            return info();
+        });
+        ringSupplier = () -> ring(startRequests.get() >= 2 ? "Up" : "Down");
+
+        job.execute();
+
+        assertThat(job.status()).isEqualTo(OperationalJobStatus.SUCCEEDED);
+        verify(lifecycleManager, times(1)).updateDesiredState(INSTANCE_HOST, CassandraState.STOPPED);
+        assertThat(startRequests.get()).isEqualTo(2);
+    }
+
+    @Test
     void testStopStillInProgressOnRetryIsAwaitedBeforeStarting() throws Exception
     {
         when(healthChecker.isHealthy(any(), eq(nodeId))).thenReturn(true);

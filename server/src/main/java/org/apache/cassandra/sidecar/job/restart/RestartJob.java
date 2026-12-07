@@ -60,6 +60,7 @@ public class RestartJob extends LocalJob
     private final SecondBoundConfiguration nodeStateTransitionTimeout;
     private final Supplier<RingResponse> ringSupplier;
     private final TimeProvider timeProvider;
+    private boolean stopRequested;
     private boolean startRequested;
     private long healthCheckPollIntervalMs = DEFAULT_HEALTH_CHECK_POLL_INTERVAL_MS;
     private long lifecyclePollIntervalMs = DEFAULT_LIFECYCLE_POLL_INTERVAL_MS;
@@ -103,7 +104,10 @@ public class RestartJob extends LocalJob
         int maxAttempts = nodeRestartRetryAttempts + 1;
         for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            throwIfCancelled();
+            if (!stopRequested && !startRequested)
+            {
+                throwIfCancelled();
+            }
             LOGGER.info("Restart attempt {}/{} for node {}. operationId={}", attempt, maxAttempts, nodeId(), operationId());
             try
             {
@@ -347,6 +351,10 @@ public class RestartJob extends LocalJob
                 {
                     lifecycleManager.updateDesiredState(instanceHost(), desiredState);
                     requestPending = false;
+                    if (desiredState == CassandraState.STOPPED)
+                    {
+                        stopRequested = true;
+                    }
                 }
                 catch (LifecycleTaskConflictException e)
                 {
