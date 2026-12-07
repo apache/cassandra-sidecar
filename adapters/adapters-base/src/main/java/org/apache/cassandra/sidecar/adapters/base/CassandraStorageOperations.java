@@ -231,6 +231,24 @@ public class CassandraStorageOperations implements StorageOperations
      * {@inheritDoc}
      */
     @Override
+    public int upgradeSSTables(@NotNull String keyspace, boolean includeAllSSTables, @Nullable Long maxSSTableTimestamp,
+                               int jobs, @Nullable List<String> tables)
+    throws IOException, ExecutionException, InterruptedException
+    {
+        requireNonNull(keyspace, "keyspace must be non-null");
+        if (maxSSTableTimestamp != null)
+        {
+            throw new UnsupportedOperationException("upgradesstables with maxSSTableTimestamp requires Cassandra 4.1 or later");
+        }
+        String[] tableNames = tables == null ? new String[0] : tables.toArray(new String[0]);
+        return jmxClient.proxy(StorageJmxOperations.class, STORAGE_SERVICE_OBJ_NAME)
+                        .upgradeSSTables(keyspace, !includeAllSSTables, jobs, tableNames);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    @Override
     public String operationMode()
     {
         return jmxClient.proxy(StorageJmxOperations.class, STORAGE_SERVICE_OBJ_NAME)

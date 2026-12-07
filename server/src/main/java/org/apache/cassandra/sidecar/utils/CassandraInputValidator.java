@@ -41,6 +41,8 @@ public interface CassandraInputValidator
      */
     Name validateKeyspaceName(@NotNull String keyspace) throws NullPointerException;
 
+    Name validateKeyspaceNameFormat(@NotNull String keyspace);
+
     /**
      * Validates that the {@code tableName} is not {@code null}, and it contains allowed character for Cassandra
      * table names.

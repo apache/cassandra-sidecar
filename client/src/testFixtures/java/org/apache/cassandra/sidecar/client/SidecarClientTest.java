@@ -79,6 +79,7 @@ import org.apache.cassandra.sidecar.common.request.data.MD5Digest;
 import org.apache.cassandra.sidecar.common.request.data.NodeCommandRequestPayload;
 import org.apache.cassandra.sidecar.common.request.data.RepairPayload;
 import org.apache.cassandra.sidecar.common.request.data.UpdateCdcServiceConfigPayload;
+import org.apache.cassandra.sidecar.common.request.data.UpgradeSSTablesPayload;
 import org.apache.cassandra.sidecar.common.request.data.XXHash32Digest;
 import org.apache.cassandra.sidecar.common.response.CompactionStatsResponse;
 import org.apache.cassandra.sidecar.common.response.CompactionStopResponse;
@@ -113,6 +114,7 @@ import org.apache.cassandra.sidecar.foundation.RestoreJobSecretsGen;
 
 import static io.netty.handler.codec.http.HttpResponseStatus.ACCEPTED;
 import static io.netty.handler.codec.http.HttpResponseStatus.BAD_REQUEST;
+import static io.netty.handler.codec.http.HttpResponseStatus.CONFLICT;
 import static io.netty.handler.codec.http.HttpResponseStatus.INTERNAL_SERVER_ERROR;
 import static io.netty.handler.codec.http.HttpResponseStatus.OK;
 import static io.netty.handler.codec.http.HttpResponseStatus.PARTIAL_CONTENT;
@@ -1564,6 +1566,85 @@ abstract class SidecarClientTest
         assertThat(result).isNotNull();
         assertThat(result.status()).isEqualTo(OperationalJobStatus.SUCCEEDED);
         validateResponseServed(ApiEndpointsV1.REPAIR_ROUTE.replaceAll(KEYSPACE_PATH_PARAM, "testkeyspace"));
+    }
+
+    @Test
+    public void testUpgradeSSTables() throws Exception
+    {
+        UpgradeSSTablesPayload payload = new UpgradeSSTablesPayload("testkeyspace",
+                                                                   Collections.singletonList("test_table"),
+                                                                   2, false, 1700000000000L);
+        upgradeSSTablesAndValidateBody(payload, requestBody -> {
+            assertThat(requestBody).contains("\"keyspace\":\"testkeyspace\"");
+            assertThat(requestBody).contains("\"maxSSTableTimestamp\":1700000000000");
+        });
+    }
+
+    @Test
+    public void testUpgradeSSTablesOmitsAbsentMaxSSTableTimestamp() throws Exception
+    {
+        UpgradeSSTablesPayload payload = new UpgradeSSTablesPayload("testkeyspace", null, null, null, null);
+        upgradeSSTablesAndValidateBody(payload, requestBody -> {
+            assertThat(requestBody).contains("\"keyspace\":\"testkeyspace\"");
+            assertThat(requestBody).doesNotContain("maxSSTableTimestamp");
+        });
+    }
+
+    @Test
+    public void testUpgradeSSTablesAcceptedIsNotResent() throws Exception
+    {
+        UUID jobId = UUID.randomUUID();
+        enqueue(new MockResponse()
+                .setResponseCode(ACCEPTED.code())
+                .setHeader("content-type", "application/json")
+                .setBody("{\"jobId\":\"" + jobId + "\",\"jobStatus\":\"RUNNING\"}"));
+        enqueue(new MockResponse()
+                .setResponseCode(OK.code())
+                .setHeader("content-type", "application/json")
+                .setBody("{\"jobId\":\"" + UUID.randomUUID() + "\",\"jobStatus\":\"SUCCEEDED\"}"));
+
+        SidecarInstanceImpl sidecarInstance = RequestExecutorTest.newSidecarInstance(servers.get(0));
+        OperationalJobResponse result = client.upgradeSSTables(sidecarInstance, null).get(30, TimeUnit.SECONDS);
+
+        assertThat(result.jobId()).isEqualTo(jobId);
+        assertThat(result.status()).isEqualTo(OperationalJobStatus.RUNNING);
+        assertThat(servers.stream().mapToInt(MockWebServer::getRequestCount).sum()).isEqualTo(1);
+    }
+
+    @Test
+    public void testUpgradeSSTablesConflictCompletesExceptionally()
+    {
+        enqueue(new MockResponse()
+                .setResponseCode(CONFLICT.code())
+                .setHeader("content-type", "application/json")
+                .setBody("{\"status\":\"Conflict\"}"));
+
+        SidecarInstanceImpl sidecarInstance = RequestExecutorTest.newSidecarInstance(servers.get(0));
+        assertThatThrownBy(() -> client.upgradeSSTables(sidecarInstance, null).get(30, TimeUnit.SECONDS))
+        .isInstanceOf(ExecutionException.class)
+        .hasCauseInstanceOf(RetriesExhaustedException.class);
+        assertThat(servers.stream().mapToInt(MockWebServer::getRequestCount).sum()).isEqualTo(1);
+    }
+
+    private void upgradeSSTablesAndValidateBody(UpgradeSSTablesPayload payload, Consumer<String> bodyVerifier) throws Exception
+    {
+        UUID jobId = UUID.randomUUID();
+        String upgradeString = "{\"jobId\":\"" + jobId + "\",\"jobStatus\":\"SUCCEEDED\"}";
+
+        MockResponse response = new MockResponse()
+                                .setResponseCode(OK.code())
+                                .setHeader("content-type", "application/json")
+                                .setBody(upgradeString);
+        enqueue(response);
+
+        SidecarInstanceImpl sidecarInstance = RequestExecutorTest.newSidecarInstance(servers.get(0));
+        OperationalJobResponse result = client.upgradeSSTables(sidecarInstance, payload).get(30, TimeUnit.SECONDS);
+        assertThat(result).isNotNull();
+        assertThat(result.status()).isEqualTo(OperationalJobStatus.SUCCEEDED);
+        validateResponseServed(ApiEndpointsV1.UPGRADE_SSTABLES_ROUTE, request -> {
+            bodyVerifier.accept(request.getBody().readUtf8());
+            assertThat(request.getHeader("Content-Type")).isEqualTo("application/json");
+        });
     }
 
     @Test

@@ -162,6 +162,30 @@ public interface StorageJmxOperations
     int forceKeyspaceCleanup(int jobs, String keyspaceName, String... tables) throws IOException, ExecutionException, InterruptedException;
 
     /**
+     * Rewrite sstables (for the specified tables) that are not on the current version, thus upgrading them to the
+     * current version.
+     *
+     * @param keyspaceName          keyspace of the tables to upgrade
+     * @param excludeCurrentVersion when {@code true}, skip sstables already on the current version
+     * @param jobs                  number of sstables to upgrade simultaneously; 0 uses all available compaction threads
+     * @param tableNames            tables to upgrade; empty upgrades all tables in the keyspace
+     * @return status code. 0: success; 1: aborted; 2: unable to cancel
+     * @throws IOException          i/o exception during upgrade
+     * @throws ExecutionException   it does not really throw but declared in MBean
+     * @throws InterruptedException it does not really throw but declared in MBean
+     */
+    int upgradeSSTables(String keyspaceName, boolean excludeCurrentVersion, int jobs, String... tableNames)
+    throws IOException, ExecutionException, InterruptedException;
+
+    /**
+     * Same as {@link #upgradeSSTables(String, boolean, int, String...)}, but skips sstables created after
+     * {@code maxSSTableTimestamp} in epoch milliseconds. Available in Cassandra 4.1 and later.
+     */
+    int upgradeSSTables(String keyspaceName, boolean excludeCurrentVersion, long maxSSTableTimestamp, int jobs,
+                        String... tableNames)
+    throws IOException, ExecutionException, InterruptedException;
+
+    /**
      * Triggers the node decommission operation
      *
      * @param force force decommission, bypassing RF checks, when this flag is set

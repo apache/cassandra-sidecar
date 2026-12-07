@@ -37,6 +37,7 @@ import org.apache.cassandra.sidecar.adapters.base.db.schema.ConnectedClientsSche
 import org.apache.cassandra.sidecar.common.ApiEndpointsV1;
 import org.apache.cassandra.sidecar.common.ApiEndpointsV2;
 import org.apache.cassandra.sidecar.common.data.OperationType;
+import org.apache.cassandra.sidecar.common.request.data.UpgradeSSTablesPayload;
 import org.apache.cassandra.sidecar.common.response.CompactionStatsResponse;
 import org.apache.cassandra.sidecar.common.response.CompactionStopResponse;
 import org.apache.cassandra.sidecar.common.response.ConnectedClientStatsResponse;
@@ -74,6 +75,7 @@ import org.apache.cassandra.sidecar.handlers.SchemaHandler;
 import org.apache.cassandra.sidecar.handlers.StreamStatsHandler;
 import org.apache.cassandra.sidecar.handlers.TableStatsHandler;
 import org.apache.cassandra.sidecar.handlers.TokenRangeReplicaMapHandler;
+import org.apache.cassandra.sidecar.handlers.UpgradeSSTablesHandler;
 import org.apache.cassandra.sidecar.handlers.cassandra.NodeSettingsHandler;
 import org.apache.cassandra.sidecar.handlers.v2.cassandra.V2NodeSettingsHandler;
 import org.apache.cassandra.sidecar.handlers.validations.ValidateTableExistenceHandler;
@@ -99,6 +101,7 @@ import org.apache.cassandra.sidecar.utils.TimeProvider;
 import org.eclipse.microprofile.openapi.annotations.Operation;
 import org.eclipse.microprofile.openapi.annotations.media.Content;
 import org.eclipse.microprofile.openapi.annotations.media.Schema;
+import org.eclipse.microprofile.openapi.annotations.parameters.RequestBody;
 import org.eclipse.microprofile.openapi.annotations.responses.APIResponse;
 import org.jetbrains.annotations.Nullable;
 
@@ -384,6 +387,36 @@ public class CassandraOperationsModule extends AbstractModule
         return factory.builderForRoute()
                       .setBodyHandler(true)
                       .handler(nodeMoveHandler)
+                      .build();
+    }
+
+    @PUT
+    @Path(ApiEndpointsV1.UPGRADE_SSTABLES_ROUTE)
+    @Operation(summary = "Upgrade sstables on a node",
+               description = "Rewrites sstables that are not on the current version on the Cassandra node")
+    @RequestBody(required = false,
+                 content = @Content(mediaType = "application/json",
+                 schema = @Schema(implementation = UpgradeSSTablesPayload.class)))
+    @APIResponse(description = "Upgrade sstables operation completed",
+                 responseCode = "200",
+                 content = @Content(mediaType = "application/json",
+                 schema = @Schema(implementation = OperationalJobResponse.class)))
+    @APIResponse(description = "Upgrade sstables operation initiated successfully",
+                 responseCode = "202",
+                 content = @Content(mediaType = "application/json",
+                 schema = @Schema(implementation = OperationalJobResponse.class)))
+    @APIResponse(description = "Conflicting upgrade sstables job encountered",
+                 responseCode = "409",
+                 content = @Content(mediaType = "application/json",
+                 schema = @Schema(implementation = OperationalJobResponse.class)))
+    @ProvidesIntoMap
+    @KeyClassMapKey(VertxRouteMapKeys.CassandraUpgradeSSTablesRouteKey.class)
+    VertxRoute cassandraUpgradeSSTablesRoute(RouteBuilder.Factory factory,
+                                             UpgradeSSTablesHandler upgradeSSTablesHandler)
+    {
+        return factory.builderForRoute()
+                      .setBodyHandler(true)
+                      .handler(upgradeSSTablesHandler)
                       .build();
     }
 
