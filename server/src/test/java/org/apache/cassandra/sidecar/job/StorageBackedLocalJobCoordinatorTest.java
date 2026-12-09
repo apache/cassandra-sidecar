@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.sidecar.job;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -63,6 +64,7 @@ import org.apache.cassandra.sidecar.utils.InstanceMetadataFetcher;
 import org.apache.cassandra.sidecar.utils.TimeProvider;
 import org.mockito.InOrder;
 
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.apache.cassandra.sidecar.server.SidecarServerEvents.ON_CASSANDRA_CQL_READY;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -835,9 +837,9 @@ class StorageBackedLocalJobCoordinatorTest
     }
 
     @Test
-    void testCrashRecoveryCannotRecoverStillRunsOnJobFailed()
+    void testCrashRecoveryCannotRecoverStillRunsOnJobFailed() throws InterruptedException
     {
-        AtomicBoolean onJobFailedInvoked = new AtomicBoolean(false);
+        CountDownLatch onJobFailedInvoked = new CountDownLatch(1);
         localJobFactory = (opId, nodeId, host, opType) -> new LocalJob(opId, nodeId, host, opType)
         {
             @Override
@@ -848,7 +850,7 @@ class StorageBackedLocalJobCoordinatorTest
             @Override
             public Future<Void> onJobFailed()
             {
-                onJobFailedInvoked.set(true);
+                onJobFailedInvoked.countDown();
                 return Future.succeededFuture();
             }
         };
@@ -859,13 +861,49 @@ class StorageBackedLocalJobCoordinatorTest
         executeAndWait();
 
         verify(storageProvider).updateNodeStatus(OPERATION_ID, NODE_1, OperationalJobStatus.FAILED);
-        assertThat(onJobFailedInvoked).isTrue();
+        assertThat(onJobFailedInvoked.await(5, TimeUnit.SECONDS)).isTrue();
     }
 
     @Test
-    void testFailedWriteAfterCrashRecoveryIsReportedAgainWithoutRunningOnJobFailedAgain()
+    void testCrashRecoveryDoesNotBlockThePollWhileOnJobFailedRuns() throws InterruptedException
+    {
+        CountDownLatch onJobFailedStarted = new CountDownLatch(1);
+        CountDownLatch releaseOnJobFailed = new CountDownLatch(1);
+        localJobFactory = (opId, nodeId, host, opType) -> new LocalJob(opId, nodeId, host, opType)
+        {
+            @Override
+            protected void executeInternal()
+            {
+            }
+
+            @Override
+            public Future<Void> onJobFailed()
+            {
+                onJobFailedStarted.countDown();
+                Uninterruptibles.awaitUninterruptibly(releaseOnJobFailed, 10, TimeUnit.SECONDS);
+                return Future.succeededFuture();
+            }
+        };
+        buildCoordinator();
+        setupSingleNodeInstance(NODE_1, "127.0.0.1");
+        stubActiveOperation(createJobRecord(group(NODE_1)), statuses(NODE_1, OperationalJobStatus.RUNNING));
+
+        try
+        {
+            assertTimeoutPreemptively(Duration.ofSeconds(5), this::executeAndWait);
+            assertThat(onJobFailedStarted.await(5, TimeUnit.SECONDS)).isTrue();
+        }
+        finally
+        {
+            releaseOnJobFailed.countDown();
+        }
+    }
+
+    @Test
+    void testFailedWriteAfterCrashRecoveryIsReportedAgainWithoutRunningOnJobFailedAgain() throws InterruptedException
     {
         AtomicInteger onJobFailedCalls = new AtomicInteger();
+        CountDownLatch firstOnJobFailed = new CountDownLatch(1);
         localJobFactory = (opId, nodeId, host, opType) -> new LocalJob(opId, nodeId, host, opType)
         {
             @Override
@@ -877,6 +915,7 @@ class StorageBackedLocalJobCoordinatorTest
             public Future<Void> onJobFailed()
             {
                 onJobFailedCalls.incrementAndGet();
+                firstOnJobFailed.countDown();
                 return Future.succeededFuture();
             }
         };
@@ -887,6 +926,7 @@ class StorageBackedLocalJobCoordinatorTest
         .when(storageProvider).updateNodeStatus(OPERATION_ID, NODE_1, OperationalJobStatus.FAILED);
 
         executeAndWait();
+        assertThat(firstOnJobFailed.await(5, TimeUnit.SECONDS)).isTrue();
         executeAndWait();
 
         assertThat(onJobFailedCalls.get()).isEqualTo(1);
