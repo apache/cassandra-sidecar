@@ -34,22 +34,40 @@ public class LiveMigrationConfigurationImpl implements LiveMigrationConfiguratio
 {
 
     public static final int DEFAULT_MAX_CONCURRENT_FILE_REQUESTS = 20;
+    public static final boolean DEFAULT_DIRECT_IO_STREAMING_ENABLED = false;
+    public static final int DEFAULT_DIRECT_IO_CHUNK_SIZE_BYTES = 1024 * 1024;
 
     private final Set<String> filesToExclude;
     private final Set<String> directoriesToExclude;
     private final Map<String, String> migrationMap;
     private final int maxConcurrentFileRequests;
+    private final boolean directIoStreamingEnabled;
+    private final int directIoChunkSizeBytes;
 
     public LiveMigrationConfigurationImpl()
     {
         this(Collections.emptySet(), Collections.emptySet(), Collections.emptyMap(), DEFAULT_MAX_CONCURRENT_FILE_REQUESTS);
     }
 
+    /**
+     * Backwards-compatible constructor that applies the Direct I/O streaming defaults.
+     */
+    public LiveMigrationConfigurationImpl(Set<String> filesToExclude,
+                                          Set<String> directoriesToExclude,
+                                          Map<String, String> migrationMap,
+                                          int maxConcurrentFileRequests)
+    {
+        this(filesToExclude, directoriesToExclude, migrationMap, maxConcurrentFileRequests,
+             DEFAULT_DIRECT_IO_STREAMING_ENABLED, DEFAULT_DIRECT_IO_CHUNK_SIZE_BYTES);
+    }
+
     @JsonCreator
     public LiveMigrationConfigurationImpl(@JsonProperty("files_to_exclude") Set<String> filesToExclude,
                                           @JsonProperty("dirs_to_exclude") Set<String> directoriesToExclude,
                                           @JsonProperty("migration_map") Map<String, String> migrationMap,
-                                          @JsonProperty("max_concurrent_file_requests") int maxConcurrentFileRequests)
+                                          @JsonProperty("max_concurrent_file_requests") int maxConcurrentFileRequests,
+                                          @JsonProperty("direct_io_streaming_enabled") Boolean directIoStreamingEnabled,
+                                          @JsonProperty("direct_io_chunk_size_bytes") Integer directIoChunkSizeBytes)
     {
         Map<String, String> migrationMapOrEmpty = migrationMap == null
                                                   ? Collections.emptyMap()
@@ -60,11 +78,20 @@ public class LiveMigrationConfigurationImpl implements LiveMigrationConfiguratio
             throw new IllegalArgumentException("Invalid max_concurrent_file_requests " + maxConcurrentFileRequests +
                                                ". It must be >= 1");
         }
+        // The Direct I/O settings are optional in YAML; coalesce absent (null) values to their defaults.
+        int chunkSizeBytes = directIoChunkSizeBytes == null ? DEFAULT_DIRECT_IO_CHUNK_SIZE_BYTES : directIoChunkSizeBytes;
+        if (chunkSizeBytes < 1)
+        {
+            throw new IllegalArgumentException("Invalid direct_io_chunk_size_bytes " + chunkSizeBytes +
+                                               ". It must be >= 1");
+        }
 
         this.filesToExclude = filesToExclude;
         this.directoriesToExclude = directoriesToExclude;
         this.migrationMap = migrationMapOrEmpty;
         this.maxConcurrentFileRequests = maxConcurrentFileRequests;
+        this.directIoStreamingEnabled = directIoStreamingEnabled != null && directIoStreamingEnabled;
+        this.directIoChunkSizeBytes = chunkSizeBytes;
     }
 
     private static void validateMigrationMap(Map<String, String> migrationMap)
@@ -127,5 +154,19 @@ public class LiveMigrationConfigurationImpl implements LiveMigrationConfiguratio
     public int maxConcurrentFileRequests()
     {
         return maxConcurrentFileRequests;
+    }
+
+    @Override
+    @JsonProperty("direct_io_streaming_enabled")
+    public boolean directIoStreamingEnabled()
+    {
+        return directIoStreamingEnabled;
+    }
+
+    @Override
+    @JsonProperty("direct_io_chunk_size_bytes")
+    public int directIoChunkSizeBytes()
+    {
+        return directIoChunkSizeBytes;
     }
 }

@@ -521,6 +521,13 @@ live_migration:
 #    localhost1: localhost4               # This entry says that localhost1 will be migrated to localhost4
   max_concurrent_file_requests: 20        # Maximum number of concurrent file requests allowed
 
+  direct_io_streaming_enabled: false      # Uses Direct I/O to stream files when set to true. Falls back to standard
+                                          # streaming if request has Range header or file system does not support
+                                          # Direct I/O.
+
+  direct_io_chunk_size_bytes: 1048576     # Chunk size (bytes) used for Direct I/O streaming; rounded up to the
+                                          # storage block size. Only used when direct_io_streaming_enabled is true.
+
 # Configuration to allow sidecar start and stop Cassandra instances via the lifecycle API (disabled by default)
 lifecycle:
   enabled: false
