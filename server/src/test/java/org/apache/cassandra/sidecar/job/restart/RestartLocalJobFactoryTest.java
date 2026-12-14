@@ -72,6 +72,23 @@ class RestartLocalJobFactoryTest
     }
 
     @Test
+    void testCreateJobRefusesRestartWhenRollingRestartIsDisabled()
+    {
+        RollingRestartConfiguration disabledConfig = RollingRestartConfigurationImpl.builder().enabled(false).build();
+        LifecycleManager lifecycleManager = mock(LifecycleManager.class);
+        RestartLocalJobFactory disabledFactory = new RestartLocalJobFactory(metadataFetcher,
+                                                                            lifecycleManager,
+                                                                            mock(RingHealthChecker.class),
+                                                                            disabledConfig,
+                                                                            TimeProvider.DEFAULT_TIME_PROVIDER);
+
+        assertThatThrownBy(() -> disabledFactory.createJob(UUID.randomUUID(), UUID.randomUUID(), "127.0.0.1",
+                                                           OperationType.RESTART))
+        .isInstanceOf(IllegalStateException.class);
+        verifyNoInteractions(lifecycleManager, metadataFetcher);
+    }
+
+    @Test
     void testCreateJobRejectsNonRestartOperationType()
     {
         assertThatThrownBy(() -> factory.createJob(UUID.randomUUID(), UUID.randomUUID(), "127.0.0.1",

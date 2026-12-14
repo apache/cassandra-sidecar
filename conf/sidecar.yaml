@@ -482,7 +482,8 @@ operational_job:
   # Uses the durable job tracker when true, otherwise the in-memory tracker. Requires sidecar.schema.is_enabled.
   durable_tracking_enabled: false
   rolling_restart:
-    # Enables rolling restarts. Requires coordination_enabled
+    # Enables rolling restarts. Must be true on every Sidecar that takes part in a rolling restart.
+    # Requires coordination_enabled
     enabled: false
     # Max wait for the ring to be healthy before stopping a node
     cassandra_health_timeout: 60s

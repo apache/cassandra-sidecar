@@ -75,6 +75,12 @@ public class RestartLocalJobFactory implements LocalJobFactory
             throw new UnsupportedOperationException("RestartLocalJobFactory only supports RESTART, got " + operationType);
         }
 
+        if (!config.enabled())
+        {
+            throw new IllegalStateException("Rolling restart is disabled on this Sidecar "
+                                            + "(operational_job.rolling_restart.enabled=false)");
+        }
+
         LOGGER.info("Creating RestartJob for node {}. operationId={} instanceHost={}", nodeId, operationId, instanceHost);
 
         // The ring is read inside the job, so a failure to read it is retried by the job and does not fail createJob
