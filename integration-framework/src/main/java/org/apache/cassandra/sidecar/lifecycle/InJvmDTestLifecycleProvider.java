@@ -69,14 +69,14 @@ public class InJvmDTestLifecycleProvider implements LifecycleProvider
      * Resolves the instance for {@code instanceMetadata}, remembering each host it resolves.
      *
      * <p>In Cassandra 4.0, {@link IInstance#broadcastAddress()} is routed through the dtest delegate, which is
-     * discarded when an instance shuts down. Scanning the instances therefore throws once any of them is stopped,
-     * so the remembered hosts are used when the scan fails.</p>
+     * discarded when an instance shuts down, so reading the address of a stopped instance throws. The scan skips
+     * stopped instances, and a stopped instance resolves from the remembered hosts.</p>
      */
     private IInstance getInstance(InstanceMetadata instanceMetadata)
     {
-        try
+        for (IInstance instance : instances)
         {
-            for (IInstance instance : instances)
+            try
             {
                 if (instance.broadcastAddress().getHostName().equals(instanceMetadata.host()))
                 {
@@ -84,15 +84,15 @@ public class InJvmDTestLifecycleProvider implements LifecycleProvider
                     return instance;
                 }
             }
-        }
-        catch (IllegalStateException e)
-        {
-            IInstance known = instancesByHost.get(instanceMetadata.host());
-            if (known != null)
+            catch (IllegalStateException e)
             {
-                return known;
+                continue;
             }
-            throw e;
+        }
+        IInstance known = instancesByHost.get(instanceMetadata.host());
+        if (known != null)
+        {
+            return known;
         }
         throw new IllegalArgumentException("No instance found for host: " + instanceMetadata);
     }
