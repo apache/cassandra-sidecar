@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import com.google.common.base.Preconditions;
 import io.vertx.core.Future;
 import org.apache.cassandra.sidecar.common.data.OperationType;
 import org.apache.cassandra.sidecar.common.data.OperationalJobStatus;
@@ -39,6 +40,9 @@ public class RollingRestartJob extends OperationalJob
     public RollingRestartJob(UUID jobId, List<List<UUID>> nodeExecutionOrder, Map<String, String> operationMetadata)
     {
         super(jobId);
+        Preconditions.checkArgument(nodeExecutionOrder != null && !nodeExecutionOrder.isEmpty()
+                                    && nodeExecutionOrder.stream().noneMatch(group -> group == null || group.isEmpty()),
+                                    "nodeExecutionOrder must contain at least one group, and no group may be empty");
         this.nodeExecutionOrder = nodeExecutionOrder;
         this.operationMetadata = operationMetadata;
     }

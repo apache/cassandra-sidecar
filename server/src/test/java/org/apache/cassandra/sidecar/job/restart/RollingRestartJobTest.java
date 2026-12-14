@@ -18,6 +18,7 @@
 
 package org.apache.cassandra.sidecar.job.restart;
 
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +32,7 @@ import org.apache.cassandra.sidecar.common.data.OperationType;
 import org.apache.cassandra.sidecar.common.data.OperationalJobStatus;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * Tests for {@link RollingRestartJob}
@@ -47,6 +49,38 @@ class RollingRestartJobTest
         assertThat(job.requiresCoordination()).isTrue();
         assertThat(job.releasesOnCompletion()).isFalse();
         assertThat(job.nodeExecutionOrder()).isEqualTo(executionOrder);
+    }
+
+    @Test
+    void testRejectsNullNodeExecutionOrder()
+    {
+        assertThatThrownBy(() -> new RollingRestartJob(UUIDs.timeBased(), null, Map.of()))
+        .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void testRejectsEmptyNodeExecutionOrder()
+    {
+        assertThatThrownBy(() -> new RollingRestartJob(UUIDs.timeBased(), List.of(), Map.of()))
+        .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void testRejectsNodeExecutionOrderWithEmptyGroup()
+    {
+        List<List<UUID>> executionOrder = List.of(List.of(UUID.randomUUID()), List.of());
+
+        assertThatThrownBy(() -> new RollingRestartJob(UUIDs.timeBased(), executionOrder, Map.of()))
+        .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void testRejectsNodeExecutionOrderWithNullGroup()
+    {
+        List<List<UUID>> executionOrder = Arrays.asList(List.of(UUID.randomUUID()), null);
+
+        assertThatThrownBy(() -> new RollingRestartJob(UUIDs.timeBased(), executionOrder, Map.of()))
+        .isInstanceOf(IllegalArgumentException.class);
     }
 
     @Test
