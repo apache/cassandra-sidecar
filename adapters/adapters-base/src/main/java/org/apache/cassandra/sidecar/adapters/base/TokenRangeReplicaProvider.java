@@ -86,7 +86,10 @@ public class TokenRangeReplicaProvider
 
     protected final JmxClient jmxClient;
     private final DnsResolver dnsResolver;
-    /** Whether Cassandra registers the ReplicaGroupsInfo MBean, once found to; it is never unregistered */
+    /**
+     * Whether Cassandra registers the ReplicaGroupsInfo MBean, once found to; it is never unregistered, so this is
+     * only reset when the JMX role turns out not to be permitted to execute it
+     */
     private volatile boolean replicaGroupsInfoRegistered = false;
     /** When Cassandra was last found not to register the ReplicaGroupsInfo MBean, or {@code null} if never */
     private volatile Long replicaGroupsInfoAbsentSinceNanos = null;
@@ -171,12 +174,7 @@ public class TokenRangeReplicaProvider
         {
             // With JMX authorization, checking requires the DESCRIBE permission on the MBean, without which it
             // could not be read from either
-            if (replicaGroupsInfoAccessDeniedLogged.compareAndSet(false, true))
-            {
-                LOGGER.warn("The JMX role is not permitted to describe {}, so token range replicas are reported "
-                            + "without witnesses. Cassandra versions that support witness replicas need the role "
-                            + "to be granted DESCRIBE and EXECUTE on it.", REPLICA_GROUPS_INFO_OBJ_NAME, exception);
-            }
+            warnAccessDenied("describe", exception);
             registered = false;
         }
 
@@ -194,6 +192,16 @@ public class TokenRangeReplicaProvider
         return registered;
     }
 
+    private void warnAccessDenied(String permission, SecurityException exception)
+    {
+        if (replicaGroupsInfoAccessDeniedLogged.compareAndSet(false, true))
+        {
+            LOGGER.warn("The JMX role is not permitted to {} {}, so token range replicas are reported without "
+                        + "witnesses. Cassandra versions that support witness replicas need the role to be granted "
+                        + "DESCRIBE and EXECUTE on it.", permission, REPLICA_GROUPS_INFO_OBJ_NAME, exception);
+        }
+    }
+
     /**
      * Retrieves the placement of a keyspace from Cassandra's ReplicaGroupsInfo MBean and checks its witnesses.
      * <p>
@@ -201,9 +209,15 @@ public class TokenRangeReplicaProvider
      * response would then alternate between reporting witnesses and not, and ranges split differently, depending
      * on which call last failed. Witnesses that do not match the replication factor are rejected, as an
      * unreported witness would be read as a full replica.
+     * <p>
+     * The exception is the JMX role not being permitted to execute the MBean, which a role permitted to describe
+     * it can be. That fails every call alike, so it is reported the same way as not being permitted to describe
+     * it: the replicas are built from the StorageService MBean, without witnesses, and the MBean is not called
+     * again until {@link #REPLICA_GROUPS_INFO_RECHECK_NANOS} has passed.
      *
      * @return the placement, or {@code null} for the replicas to be built from the StorageService MBean instead,
-     * which is when the keyspace does not exist, so that it is reported as such, or Cassandra reports no ranges
+     * which is when the keyspace does not exist, so that it is reported as such, Cassandra reports no ranges, or
+     * the JMX role is not permitted to execute the MBean
      */
     @Nullable
     private ReplicaGroups replicaGroups(String keyspace)
@@ -212,6 +226,15 @@ public class TokenRangeReplicaProvider
         try
         {
             data = initializeReplicaGroupsInfoProxy().replicaGroupsForKeyspaceByDatacenter(keyspace);
+        }
+        catch (SecurityException exception)
+        {
+            warnAccessDenied("execute", exception);
+            // Checked again only once the recheck interval has passed, as when the MBean is not permitted to be
+            // described, rather than making a failing call on every request
+            replicaGroupsInfoAbsentSinceNanos = System.nanoTime();
+            replicaGroupsInfoRegistered = false;
+            return null;
         }
         catch (RuntimeException exception)
         {

@@ -679,6 +679,28 @@ public class TokenRangeReplicaProviderTest
     }
 
     @Test
+    public void witnessesAreNotReportedWhenNotPermittedToExecuteReplicaGroups() throws UnknownHostException
+    {
+        Map<List<String>, List<String>> readReplicaMappings = new HashMap<>();
+        readReplicaMappings.put(TOKEN_RANGE1, TEST_ENDPOINTS1);
+        stubSingleDatacenter(readReplicaMappings);
+        // DESCRIBE alone lets the MBean be found, but not called
+        when(jmxClient.isRegistered(REPLICA_GROUPS_INFO)).thenReturn(true);
+        when(replicaGroupsOperations.replicaGroupsForKeyspaceByDatacenter(TEST_KEYSPACE.name()))
+        .thenThrow(new SecurityException("Access Denied"));
+
+        TokenRangeReplicasResponse result = instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM);
+
+        assertThat(result.readReplicas().get(0).replicasByDatacenter().get(TEST_DC1)).containsAll(TEST_ENDPOINTS1);
+        assertThat(result.readReplicas().get(0).witnessesByDatacenter()).isNull();
+
+        // The denial is remembered, rather than the MBean being called again on every request
+        instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM);
+        verify(replicaGroupsOperations, times(1)).replicaGroupsForKeyspaceByDatacenter(TEST_KEYSPACE.name());
+        verify(jmxClient, times(1)).isRegistered(REPLICA_GROUPS_INFO);
+    }
+
+    @Test
     public void unusableReplicaGroupsFailRatherThanFallingBack() throws UnknownHostException
     {
         Map<List<String>, List<String>> readReplicaMappings = new HashMap<>();
