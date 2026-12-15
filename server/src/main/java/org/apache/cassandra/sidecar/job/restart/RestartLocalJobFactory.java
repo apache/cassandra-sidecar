@@ -114,9 +114,11 @@ public class RestartLocalJobFactory implements LocalJobFactory
     @Override
     public SecondBoundConfiguration nodeExecutionTimeout()
     {
+        int retries = config.nodeRestartRetryAttempts();
         long worstCaseSeconds =
             (config.cassandraHealthTimeout().toSeconds() + config.nodeStateTransitionTimeout().toSeconds() * 2)
-            * (config.nodeRestartRetryAttempts() + 1);
+            * (retries + 1)
+            + TimeUnit.MILLISECONDS.toSeconds(RestartJob.maxTotalRetryBackoffMillis(retries));
         return new SecondBoundConfiguration(worstCaseSeconds + EXECUTION_TIMEOUT_MARGIN_SECONDS, TimeUnit.SECONDS);
     }
 

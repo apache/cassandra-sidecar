@@ -106,8 +106,9 @@ class RestartLocalJobFactoryTest
     @Test
     void testNodeExecutionTimeoutBoundsAboveRestartWorstCase()
     {
-        // (health check 60s + state transition 600s x 2) x (retries 3 + 1) + 60s margin
-        assertThat(factory.nodeExecutionTimeout().toSeconds()).isEqualTo((60 + 600 * 2) * 4 + 60);
+        // (health check 60s + state transition 600s x 2) x (retries 3 + 1)
+        // + backoff (5s x (1 + 2 + 3) + 2s jitter x 3) + 60s margin
+        assertThat(factory.nodeExecutionTimeout().toSeconds()).isEqualTo((60 + 600 * 2) * 4 + (5 * 6 + 2 * 3) + 60);
     }
 
 }

@@ -480,6 +480,13 @@ class RestartJobTest
         assertThat(currentState.get()).isEqualTo(CassandraState.RUNNING);
     }
 
+    @Test
+    void testMaxTotalRetryBackoffSumsEverySleepBetweenAttempts()
+    {
+        assertThat(RestartJob.maxTotalRetryBackoffMillis(0)).isZero();
+        assertThat(RestartJob.maxTotalRetryBackoffMillis(10)).isEqualTo(TimeUnit.SECONDS.toMillis(5 * 55 + 2 * 10));
+    }
+
     private RestartJob createJob()
     {
         return createJob(RETRY_ATTEMPTS);
