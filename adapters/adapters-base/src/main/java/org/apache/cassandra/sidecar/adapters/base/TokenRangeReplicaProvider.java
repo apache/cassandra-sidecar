@@ -298,7 +298,7 @@ public class TokenRangeReplicaProvider
     }
 
     /**
-     * @return {@code true} if Cassandra's ReplicaGroupsInfo MBean failed because the keyspace does not exist
+     * @return {@code true} if {@code throwable}, or any exception in its cause chain, is a {@code causeClass}
      */
     private static boolean hasCause(Throwable throwable, Class<? extends Throwable> causeClass)
     {
@@ -312,6 +312,9 @@ public class TokenRangeReplicaProvider
         return false;
     }
 
+    /**
+     * @return {@code true} if Cassandra's ReplicaGroupsInfo MBean failed because the keyspace does not exist
+     */
     @VisibleForTesting
     static boolean isUnknownKeyspace(Throwable throwable)
     {
