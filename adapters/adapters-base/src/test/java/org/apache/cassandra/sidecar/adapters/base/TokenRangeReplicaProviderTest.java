@@ -18,7 +18,6 @@
 
 package org.apache.cassandra.sidecar.adapters.base;
 
-import java.io.IOException;
 import java.lang.reflect.UndeclaredThrowableException;
 import java.net.UnknownHostException;
 import java.util.Arrays;
@@ -28,7 +27,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
-import javax.management.InstanceNotFoundException;
 import javax.management.ReflectionException;
 import javax.management.openmbean.CompositeData;
 
@@ -36,6 +34,7 @@ import com.google.common.collect.ImmutableMap;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import org.apache.cassandra.sidecar.adapters.base.exception.OperationUnavailableException;
 import org.apache.cassandra.sidecar.adapters.base.jmx.ClusterMembershipJmxOperations;
 import org.apache.cassandra.sidecar.adapters.base.jmx.EndpointSnitchJmxOperations;
 import org.apache.cassandra.sidecar.adapters.base.jmx.ReplicaGroupsInfoJmxOperations;
@@ -56,6 +55,7 @@ import static org.apache.cassandra.sidecar.adapters.base.data.ReplicaGroupsFixtu
 import static org.apache.cassandra.sidecar.adapters.base.data.ReplicaGroupsFixture.replicaGroups;
 import static org.assertj.core.api.Assertions.as;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.from;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -63,6 +63,7 @@ import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -87,6 +88,7 @@ public class TokenRangeReplicaProviderTest
     private static final String TEST_HOSTNAME = "Hostname";
     private static final String MIN_TOKEN = String.valueOf(Long.MIN_VALUE);
     private static final String MAX_TOKEN = String.valueOf(Long.MAX_VALUE);
+    private static final String REPLICA_GROUPS_INFO = "org.apache.cassandra.locator:type=ReplicaGroupsInfo";
 
     StorageJmxOperations storageOperations;
     ReplicaGroupsInfoJmxOperations replicaGroupsOperations;
@@ -115,11 +117,10 @@ public class TokenRangeReplicaProviderTest
         when(jmxClient.proxy(ClusterMembershipJmxOperations.class, "org.apache.cassandra.net:type=FailureDetector"))
         .thenReturn(clusterMembershipOperations);
         when(dnsResolver.reverseResolve(any())).thenReturn(TEST_HOSTNAME);
-        // Cassandra versions without witness replicas do not register the ReplicaGroupsInfo MBean
-        when(jmxClient.proxy(ReplicaGroupsInfoJmxOperations.class, "org.apache.cassandra.locator:type=ReplicaGroupsInfo"))
+        when(jmxClient.proxy(ReplicaGroupsInfoJmxOperations.class, REPLICA_GROUPS_INFO))
         .thenReturn(replicaGroupsOperations);
-        when(replicaGroupsOperations.replicaGroupsForKeyspaceByDatacenter(anyString()))
-        .thenThrow(new UndeclaredThrowableException(new InstanceNotFoundException()));
+        // Cassandra versions without witness replicas do not register the ReplicaGroupsInfo MBean
+        when(jmxClient.isRegistered(REPLICA_GROUPS_INFO)).thenReturn(false);
     }
 
     @Test
@@ -656,10 +657,29 @@ public class TokenRangeReplicaProviderTest
         assertThat(result.readReplicas().get(0).replicasByDatacenter().get(TEST_DC1)).containsAll(TEST_ENDPOINTS1);
         assertThat(result.readReplicas().get(0).witnessesByDatacenter()).isNull();
         assertThat(result.writeReplicas()).allSatisfy(replicaInfo -> assertThat(replicaInfo.witnessesByDatacenter()).isNull());
+
+        // the MBean is not invoked, and its absence is not checked again on every call
+        instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM);
+        verify(jmxClient, times(1)).isRegistered(REPLICA_GROUPS_INFO);
+        verify(replicaGroupsOperations, never()).replicaGroupsForKeyspaceByDatacenter(anyString());
     }
 
     @Test
-    public void replicasAreStillReportedWhenReplicaGroupsAreUnusable() throws UnknownHostException
+    public void witnessesAreNotReportedWhenNotPermittedToCheckForReplicaGroups() throws UnknownHostException
+    {
+        Map<List<String>, List<String>> readReplicaMappings = new HashMap<>();
+        readReplicaMappings.put(TOKEN_RANGE1, TEST_ENDPOINTS1);
+        stubSingleDatacenter(readReplicaMappings);
+        when(jmxClient.isRegistered(REPLICA_GROUPS_INFO)).thenThrow(new SecurityException("Access Denied"));
+
+        TokenRangeReplicasResponse result = instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM);
+
+        assertThat(result.readReplicas().get(0).replicasByDatacenter().get(TEST_DC1)).containsAll(TEST_ENDPOINTS1);
+        assertThat(result.readReplicas().get(0).witnessesByDatacenter()).isNull();
+    }
+
+    @Test
+    public void unusableReplicaGroupsFailRatherThanFallingBack() throws UnknownHostException
     {
         Map<List<String>, List<String>> readReplicaMappings = new HashMap<>();
         readReplicaMappings.put(TOKEN_RANGE1, TEST_ENDPOINTS1);
@@ -671,9 +691,62 @@ public class TokenRangeReplicaProviderTest
                                         placement,
                                         peer(1, TEST_DC1, "127.0.0.1:7000", "JOINED", "UP")));
 
+        // Falling back would report the replicas without witnesses, and switch back on the next call that succeeds
+        assertThatThrownBy(() -> instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("not in peer_metadata");
+        verify(storageOperations, never()).getRangeToEndpointWithPortMap(anyString());
+    }
+
+    @Test
+    public void replicaGroupsJmxFailureIsNotHiddenByFallingBack()
+    {
+        when(jmxClient.isRegistered(REPLICA_GROUPS_INFO)).thenReturn(true);
+        UndeclaredThrowableException failure = new UndeclaredThrowableException(new ReflectionException(new NoSuchMethodException()));
+        when(replicaGroupsOperations.replicaGroupsForKeyspaceByDatacenter(TEST_KEYSPACE.name())).thenThrow(failure);
+
+        assertThatThrownBy(() -> instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM)).isSameAs(failure);
+        verify(storageOperations, never()).getRangeToEndpointWithPortMap(anyString());
+    }
+
+    @Test
+    public void gossipIsRequiredForReplicaGroupsToo()
+    {
+        when(storageOperations.isGossipRunning()).thenReturn(false);
+        CompositeData[] placement = ranges(range(MIN_TOKEN, MIN_TOKEN, datacenter(TEST_DC1, full(1))));
+        stubReplicaGroups(replicaGroups(networkTopologyScope(TEST_DC1, "1"),
+                                        placement,
+                                        placement,
+                                        peer(1, TEST_DC1, "127.0.0.1:7000", "JOINED", "UP")));
+
+        assertThatThrownBy(() -> instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.MURMUR3))
+        .isInstanceOf(OperationUnavailableException.class);
+        verify(replicaGroupsOperations, never()).replicaGroupsForKeyspaceByDatacenter(anyString());
+    }
+
+    @Test
+    public void unknownKeyspaceIsReportedAsTheStorageServiceReportsIt()
+    {
+        when(jmxClient.isRegistered(REPLICA_GROUPS_INFO)).thenReturn(true);
+        when(replicaGroupsOperations.replicaGroupsForKeyspaceByDatacenter(TEST_KEYSPACE.name()))
+        .thenThrow(new IllegalArgumentException("Unknown keyspace " + TEST_KEYSPACE.name()));
+        // the handler reports this as 404 Not Found
+        AssertionError unknownKeyspace = new AssertionError("Unknown keyspace " + TEST_KEYSPACE.name());
+        when(storageOperations.getRangeToEndpointWithPortMap(TEST_KEYSPACE.name())).thenThrow(unknownKeyspace);
+
+        assertThatThrownBy(() -> instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.MURMUR3)).isSameAs(unknownKeyspace);
+    }
+
+    @Test
+    public void emptyReplicaGroupsAreNotReportedAsAuthoritative() throws UnknownHostException
+    {
+        Map<List<String>, List<String>> readReplicaMappings = new HashMap<>();
+        readReplicaMappings.put(TOKEN_RANGE1, TEST_ENDPOINTS1);
+        stubSingleDatacenter(readReplicaMappings);
+        stubReplicaGroups(replicaGroups(networkTopologyScope(TEST_DC1, "3/1"), ranges(), ranges()));
+
         TokenRangeReplicasResponse result = instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM);
 
-        // built from the StorageService MBean instead, without witnesses
         assertThat(result.readReplicas().get(0).replicasByDatacenter().get(TEST_DC1)).containsAll(TEST_ENDPOINTS1);
         assertThat(result.readReplicas().get(0).witnessesByDatacenter()).isNull();
     }
@@ -717,29 +790,29 @@ public class TokenRangeReplicaProviderTest
     }
 
     @Test
-    public void tooFewWitnessesAreNotReported() throws UnknownHostException
+    public void tooFewWitnessesAreRejected()
     {
         // A 3/1 range reported without its witness would have the witness read as a full replica
-        assertWitnessesNotReported(networkTopologyScope(TEST_DC1, "3/1"),
+        assertWitnessesRejected(networkTopologyScope(TEST_DC1, "3/1"),
                                    datacenter(TEST_DC1, full(1), full(2), full(3)));
     }
 
     @Test
-    public void tooManyWitnessesAreNotReported() throws UnknownHostException
+    public void tooManyWitnessesAreRejected()
     {
-        assertWitnessesNotReported(networkTopologyScope(TEST_DC1, "3/1"),
+        assertWitnessesRejected(networkTopologyScope(TEST_DC1, "3/1"),
                                    datacenter(TEST_DC1, full(1), witness(2), witness(3)));
     }
 
     @Test
-    public void witnessesInADatacenterWithoutThemAreNotReported() throws UnknownHostException
+    public void witnessesInADatacenterWithoutThemAreRejected()
     {
-        assertWitnessesNotReported(networkTopologyScope(TEST_DC1, "3"),
+        assertWitnessesRejected(networkTopologyScope(TEST_DC1, "3"),
                                    datacenter(TEST_DC1, full(1), full(2), witness(3)));
     }
 
     @Test
-    public void simpleStrategyWitnessesAreCountedAcrossTheCluster() throws UnknownHostException
+    public void simpleStrategyWitnessesAreCountedAcrossTheCluster()
     {
         String simpleScope = "base(ReplicationParams{class=org.apache.cassandra.locator.SimpleStrategy, replication_factor=3/1})";
         CompositeData[] placement = ranges(range(MIN_TOKEN, MIN_TOKEN,
@@ -758,22 +831,22 @@ public class TokenRangeReplicaProviderTest
         .isEqualTo(ImmutableMap.of(TEST_DC1, Collections.singletonList("127.0.0.2:7000")));
 
         // the same placement with a witness in each datacenter has one too many
-        assertWitnessesNotReported(simpleScope,
+        assertWitnessesRejected(simpleScope,
                                    datacenter(TEST_DC1, full(1), witness(2)),
                                    datacenter(TEST_DC2, witness(3)));
     }
 
     @Test
-    public void unknownReplicaTypeIsNotReadAsFull() throws UnknownHostException
+    public void unknownReplicaTypeIsNotReadAsFull()
     {
-        assertWitnessesNotReported(networkTopologyScope(TEST_DC1, "3/1"),
+        assertWitnessesRejected(networkTopologyScope(TEST_DC1, "3/1"),
                                    datacenter(TEST_DC1, full(1), full(2), replica(3, "WITNESS")));
     }
 
     @Test
-    public void unrecognizedReplicationScopeIsNotReported() throws UnknownHostException
+    public void unrecognizedReplicationScopeIsRejected()
     {
-        assertWitnessesNotReported("ReplicationParams{class=org.apache.cassandra.locator.NetworkTopologyStrategy, test_dc_1=3/1}",
+        assertWitnessesRejected("ReplicationParams{class=org.apache.cassandra.locator.NetworkTopologyStrategy, test_dc_1=3/1}",
                                    datacenter(TEST_DC1, full(1), full(2), witness(3)));
     }
 
@@ -798,15 +871,49 @@ public class TokenRangeReplicaProviderTest
         .containsExactlyInAnyOrder("127.0.0.3:7000", "127.0.0.4:7000");
     }
 
-    /**
-     * Stubs a single-range placement that must be rejected, and checks the replicas are then reported from the
-     * StorageService MBean, with the witnesses left unreported so that clients needing them fail
-     */
-    private void assertWitnessesNotReported(String replicationScope, CompositeData... datacenters) throws UnknownHostException
+    @Test
+    public void writeWitnessesMustMatchReadWitnessesForTheSameReplicas()
     {
-        Map<List<String>, List<String>> readReplicaMappings = new HashMap<>();
-        readReplicaMappings.put(TOKEN_RANGE1, TEST_ENDPOINTS1);
-        stubSingleDatacenter(readReplicaMappings);
+        // No range movement: the write range has the same replicas as the read range, but reports node 2 as full
+        CompositeData[] readPlacement = ranges(range(MIN_TOKEN, MIN_TOKEN, datacenter(TEST_DC1, full(1), full(3), witness(2))));
+        CompositeData[] writePlacement = ranges(range(MIN_TOKEN, MIN_TOKEN, datacenter(TEST_DC1, full(1), full(2), witness(3))));
+        stubReplicaGroups(replicaGroups(networkTopologyScope(TEST_DC1, "3/1"),
+                                        readPlacement,
+                                        writePlacement,
+                                        peer(1, TEST_DC1, "127.0.0.1:7000", "JOINED", "UP"),
+                                        peer(2, TEST_DC1, "127.0.0.2:7000", "JOINED", "UP"),
+                                        peer(3, TEST_DC1, "127.0.0.3:7000", "JOINED", "UP")));
+
+        assertThatThrownBy(() -> instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.MURMUR3))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("for writes");
+    }
+
+    @Test
+    public void writeWitnessesAreNotCheckedForAPendingReplicaInADatacenterShortOfNodes()
+    {
+        // With 3/1 and two nodes there is no witness. The joining node does not take the replica count beyond the
+        // replication factor, but is still pending, so the write witnesses are not held to the replication factor.
+        CompositeData[] readPlacement = ranges(range(MIN_TOKEN, MIN_TOKEN, datacenter(TEST_DC1, full(1), full(2))));
+        CompositeData[] writePlacement = ranges(range(MIN_TOKEN, MIN_TOKEN, datacenter(TEST_DC1, full(1), full(2), full(3))));
+        stubReplicaGroups(replicaGroups(networkTopologyScope(TEST_DC1, "3/1"),
+                                        readPlacement,
+                                        writePlacement,
+                                        peer(1, TEST_DC1, "127.0.0.1:7000", "JOINED", "UP"),
+                                        peer(2, TEST_DC1, "127.0.0.2:7000", "JOINED", "UP"),
+                                        peer(3, TEST_DC1, "127.0.0.3:7000", "BOOTSTRAPPING", "UP")));
+
+        TokenRangeReplicasResponse result = instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.MURMUR3);
+
+        assertThat(result.writeReplicas().get(0).witnessesByDatacenter()).isEmpty();
+    }
+
+    /**
+     * Stubs a single-range placement that must be rejected, and checks the request fails rather than reporting the
+     * replicas without witnesses
+     */
+    private void assertWitnessesRejected(String replicationScope, CompositeData... datacenters)
+    {
         CompositeData[] placement = ranges(range(MIN_TOKEN, MIN_TOKEN, datacenters));
         stubReplicaGroups(replicaGroups(replicationScope,
                                         placement,
@@ -815,23 +922,20 @@ public class TokenRangeReplicaProviderTest
                                         peer(2, TEST_DC1, "127.0.0.2:7000", "JOINED", "UP"),
                                         peer(3, TEST_DC2, "128.0.0.1:7000", "JOINED", "UP")));
 
-        TokenRangeReplicasResponse result = instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM);
-
-        assertThat(result.readReplicas().get(0).replicasByDatacenter().get(TEST_DC1)).containsAll(TEST_ENDPOINTS1);
-        assertThat(result.readReplicas()).allSatisfy(info -> assertThat(info.witnessesByDatacenter()).isNull());
+        assertThatThrownBy(() -> instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM))
+        .isInstanceOfAny(IllegalStateException.class, IllegalArgumentException.class);
+        verify(storageOperations, never()).getRangeToEndpointWithPortMap(anyString());
     }
 
     @Test
-    public void missingJmxOperationIsRecognized()
+    public void unknownKeyspaceIsRecognized()
     {
-        assertThat(TokenRangeReplicaProvider.isMissingOperation(
-        new UndeclaredThrowableException(new InstanceNotFoundException()))).isTrue();
-        assertThat(TokenRangeReplicaProvider.isMissingOperation(
-        new UndeclaredThrowableException(new ReflectionException(new NoSuchMethodException())))).isTrue();
-        assertThat(TokenRangeReplicaProvider.isMissingOperation(new IllegalStateException("failure inside Cassandra")))
+        assertThat(TokenRangeReplicaProvider.isUnknownKeyspace(new IllegalArgumentException("Unknown keyspace ks"))).isTrue();
+        assertThat(TokenRangeReplicaProvider.isUnknownKeyspace(
+        new RuntimeException(new IllegalArgumentException("Unknown keyspace ks")))).isTrue();
+        assertThat(TokenRangeReplicaProvider.isUnknownKeyspace(new IllegalArgumentException("Unrecognized replication_scope")))
         .isFalse();
-        assertThat(TokenRangeReplicaProvider.isMissingOperation(
-        new UndeclaredThrowableException(new IOException("connection reset")))).isFalse();
+        assertThat(TokenRangeReplicaProvider.isUnknownKeyspace(new IllegalStateException("Unknown keyspace ks"))).isFalse();
     }
 
     @Test
@@ -847,11 +951,16 @@ public class TokenRangeReplicaProviderTest
         assertThat(TokenRangeReplicaProvider.status("UP")).isEqualTo("Up");
         assertThat(TokenRangeReplicaProvider.status("DOWN")).isEqualTo("Down");
         assertThat(TokenRangeReplicaProvider.status("SOMETHING_ELSE")).isEqualTo("Unknown");
+        // a state that is not known could be a transition, so it is not reported as Normal
+        assertThatThrownBy(() -> TokenRangeReplicaProvider.state("SOMETHING_ELSE"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("SOMETHING_ELSE");
     }
 
     private void stubReplicaGroups(CompositeData replicaGroups)
     {
         reset(replicaGroupsOperations);
+        when(jmxClient.isRegistered(REPLICA_GROUPS_INFO)).thenReturn(true);
         when(replicaGroupsOperations.replicaGroupsForKeyspaceByDatacenter(TEST_KEYSPACE.name())).thenReturn(replicaGroups);
     }
 

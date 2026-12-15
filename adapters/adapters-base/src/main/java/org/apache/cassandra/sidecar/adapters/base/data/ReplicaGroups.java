@@ -19,10 +19,13 @@
 package org.apache.cassandra.sidecar.adapters.base.data;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
 import javax.management.openmbean.CompositeData;
 
 import static org.apache.cassandra.sidecar.adapters.base.data.CompositeDataUtil.extractValue;
@@ -61,6 +64,63 @@ public class ReplicaGroups
         this.peers = Collections.unmodifiableMap(peers);
     }
 
+    /**
+     * Checks the reported witnesses can be relied on, as an unreported witness would be read as a full replica.
+     * <p>
+     * The read placement is checked against the replication factor. The write placement cannot be: during a range
+     * movement it also holds pending replicas, beyond what the replication factor assigns, and that may not show in
+     * the replica count when a datacenter has fewer nodes than the replication factor. Instead, wherever a write
+     * range has the same replicas as the read range with the same bounds, it must report the same witnesses.
+     *
+     * @throws IllegalStateException if the witnesses do not match the replication factor, or the write placement
+     *                               reports different witnesses than the read placement for the same replicas
+     */
+    public void checkWitnesses()
+    {
+        Map<List<String>, RangePlacement> readByBounds = new HashMap<>(readPlacement.size());
+        for (RangePlacement range : readPlacement)
+        {
+            replication.checkWitnesses(range);
+            readByBounds.put(Arrays.asList(range.start, range.end), range);
+        }
+        for (RangePlacement write : writePlacement)
+        {
+            RangePlacement read = readByBounds.get(Arrays.asList(write.start, write.end));
+            if (read == null)
+            {
+                // The range is being split or merged by a range movement
+                continue;
+            }
+            for (Map.Entry<String, List<Replica>> byDatacenter : write.replicasByDatacenter.entrySet())
+            {
+                List<Replica> readReplicas = read.replicasByDatacenter.getOrDefault(byDatacenter.getKey(),
+                                                                                    Collections.emptyList());
+                if (nodeIds(byDatacenter.getValue(), false).equals(nodeIds(readReplicas, false))
+                    && !nodeIds(byDatacenter.getValue(), true).equals(nodeIds(readReplicas, true)))
+                {
+                    throw new IllegalStateException(String.format(
+                    "Cassandra reported witnesses %s for writes and %s for reads of range (%s, %s] in datacenter %s, "
+                    + "which has the same replicas for both",
+                    nodeIds(byDatacenter.getValue(), true), nodeIds(readReplicas, true),
+                    write.start, write.end, byDatacenter.getKey()));
+                }
+            }
+        }
+    }
+
+    private static Set<Integer> nodeIds(List<Replica> replicas, boolean witnessesOnly)
+    {
+        Set<Integer> nodeIds = new TreeSet<>();
+        for (Replica replica : replicas)
+        {
+            if (!witnessesOnly || replica.isTransient)
+            {
+                nodeIds.add(replica.nodeId);
+            }
+        }
+        return nodeIds;
+    }
+
     private static List<RangePlacement> parsePlacement(CompositeData[] ranges)
     {
         List<RangePlacement> placement = new ArrayList<>(ranges.length);
@@ -80,16 +140,15 @@ public class ReplicaGroups
         public final String start;
         /** Inclusive end of the range. The range that wraps ends at the partitioner's minimum token. */
         public final String end;
-        /** The epoch at which this range's replicas last changed */
-        public final long lastModified;
         /** Datacenter to the replicas of the range in that datacenter */
         public final Map<String, List<Replica>> replicasByDatacenter;
 
         RangePlacement(CompositeData data)
         {
+            // Only the items the sidecar uses are read, so that Cassandra changing any other item, such as
+            // last_modified, does not make the placement unreadable
             this.start = extractValue(data, "token_range_start");
             this.end = extractValue(data, "token_range_end");
-            this.lastModified = extractValue(data, "last_modified");
             CompositeData[] groups = extractValue(data, "replica_groups_by_datacenter");
             Map<String, List<Replica>> replicasByDatacenter = new HashMap<>(groups.length);
             for (CompositeData group : groups)
@@ -142,11 +201,8 @@ public class ReplicaGroups
     {
         public final int nodeId;
         public final String datacenter;
-        public final String rack;
         /** The node's internode address, as {@code host:port} */
         public final String broadcastAddressAndPort;
-        /** The node's CQL address, as {@code host:port} */
-        public final String nativeAddressAndPort;
         /** The cluster metadata state, e.g. {@code JOINED} or {@code BOOTSTRAPPING} */
         public final String nodeState;
         /** {@code UP} or {@code DOWN}, as seen by this node's failure detector */
@@ -154,11 +210,11 @@ public class ReplicaGroups
 
         Peer(CompositeData data)
         {
+            // Only the items the sidecar uses are read, so that Cassandra changing any other item, such as rack or
+            // native_address_and_port, does not make the peers unreadable
             this.nodeId = extractValue(data, "node_id");
             this.datacenter = extractValue(data, "datacenter");
-            this.rack = extractValue(data, "rack");
             this.broadcastAddressAndPort = extractValue(data, "broadcast_address_and_port");
-            this.nativeAddressAndPort = extractValue(data, "native_address_and_port");
             this.nodeState = extractValue(data, "node_state");
             this.nodeStatus = extractValue(data, "node_status");
         }

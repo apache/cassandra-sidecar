@@ -137,8 +137,10 @@ public class TokenRangeReplicasResponse
 
         /**
          * @return mapping of datacenter to the replicas in {@link #replicasByDatacenter()} that are witnesses for
-         * the token range, or {@code null} when witness replicas are not reported, either because Cassandra does
-         * not support them or because they are not reported for this kind of replica
+         * the token range, for both read and write replicas. A datacenter without witnesses is absent, so an empty
+         * map means the range has none. {@code null} means witnesses are unknown, because the Cassandra instance
+         * does not report them; clients that need to tell witnesses apart from full replicas must not treat the
+         * replicas as full then.
          */
         @JsonProperty("witnessesByDatacenter")
         @JsonInclude(JsonInclude.Include.NON_NULL)
