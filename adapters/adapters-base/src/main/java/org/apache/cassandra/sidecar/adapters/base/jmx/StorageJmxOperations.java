@@ -198,6 +198,11 @@ public interface StorageJmxOperations
     void startNativeTransport();
 
     /**
+     * @return {@code true} if the native transport is running, {@code false} otherwise
+     */
+    boolean isNativeTransportRunning();
+
+    /**
      * Triggers stop gossip
      */
     void stopGossiping();

@@ -27,6 +27,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.management.InstanceNotFoundException;
 import javax.management.ReflectionException;
 import javax.management.openmbean.CompositeData;
 
@@ -119,8 +120,11 @@ public class TokenRangeReplicaProviderTest
         when(dnsResolver.reverseResolve(any())).thenReturn(TEST_HOSTNAME);
         when(jmxClient.proxy(ReplicaGroupsInfoJmxOperations.class, REPLICA_GROUPS_INFO))
         .thenReturn(replicaGroupsOperations);
-        // Cassandra versions without witness replicas do not register the ReplicaGroupsInfo MBean
+        // Cassandra versions without witness replicas do not register the ReplicaGroupsInfo MBean, which is known to
+        // be absent once Cassandra has started the native transport
         when(jmxClient.isRegistered(REPLICA_GROUPS_INFO)).thenReturn(false);
+        when(storageOperations.isNativeTransportRunning()).thenReturn(true);
+        when(storageOperations.getOperationMode()).thenReturn("NORMAL");
     }
 
     @Test
@@ -665,6 +669,85 @@ public class TokenRangeReplicaProviderTest
     }
 
     @Test
+    public void startingCassandraIsUnavailableRatherThanReportingNoWitnesses() throws UnknownHostException
+    {
+        Map<List<String>, List<String>> readReplicaMappings = new HashMap<>();
+        readReplicaMappings.put(TOKEN_RANGE1, TEST_ENDPOINTS1);
+        stubSingleDatacenter(readReplicaMappings);
+        // Bootstrapping: Cassandra registers ReplicaGroupsInfo only once it has joined
+        when(storageOperations.isNativeTransportRunning()).thenReturn(false);
+        when(storageOperations.getOperationMode()).thenReturn("JOINING");
+
+        assertThatThrownBy(() -> instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM))
+        .isInstanceOf(OperationUnavailableException.class)
+        .hasMessageContaining("JOINING");
+        verify(storageOperations, never()).getRangeToEndpointWithPortMap(anyString());
+
+        // Once started, a Cassandra version that supports witnesses reports them from the start
+        CompositeData[] placement = ranges(range(MIN_TOKEN, MIN_TOKEN, datacenter(TEST_DC1, full(1), witness(2))));
+        stubReplicaGroups(replicaGroups(networkTopologyScope(TEST_DC1, "2/1"),
+                                        placement,
+                                        placement,
+                                        peer(1, TEST_DC1, "127.0.0.1:7000", "JOINED", "UP"),
+                                        peer(2, TEST_DC1, "127.0.0.2:7000", "JOINED", "UP")));
+
+        TokenRangeReplicasResponse result = instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.MURMUR3);
+
+        assertThat(result.readReplicas().get(0).witnessesByDatacenter())
+        .isEqualTo(ImmutableMap.of(TEST_DC1, Collections.singletonList("127.0.0.2:7000")));
+    }
+
+    @Test
+    public void startedCassandraWithoutReplicaGroupsReportsNoWitnesses() throws UnknownHostException
+    {
+        Map<List<String>, List<String>> readReplicaMappings = new HashMap<>();
+        readReplicaMappings.put(TOKEN_RANGE1, TEST_ENDPOINTS1);
+        stubSingleDatacenter(readReplicaMappings);
+        when(storageOperations.isNativeTransportRunning()).thenReturn(false);
+        when(storageOperations.getOperationMode()).thenReturn("JOINING");
+        assertThatThrownBy(() -> instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM))
+        .isInstanceOf(OperationUnavailableException.class);
+
+        // the native transport starts after ReplicaGroupsInfo would have been registered
+        when(storageOperations.isNativeTransportRunning()).thenReturn(true);
+        when(storageOperations.getOperationMode()).thenReturn("NORMAL");
+        TokenRangeReplicasResponse result = instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM);
+
+        assertThat(result.readReplicas().get(0).witnessesByDatacenter()).isNull();
+        // the absence is final, so it is not checked again
+        instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM);
+        verify(jmxClient, times(2)).isRegistered(REPLICA_GROUPS_INFO);
+    }
+
+    @Test
+    public void stoppedNativeTransportReportsNoWitnessesWithoutTakingTheAbsenceAsFinal() throws UnknownHostException
+    {
+        Map<List<String>, List<String>> readReplicaMappings = new HashMap<>();
+        readReplicaMappings.put(TOKEN_RANGE1, TEST_ENDPOINTS1);
+        stubSingleDatacenter(readReplicaMappings);
+        // e.g. nodetool disablebinary on a started node
+        when(storageOperations.isNativeTransportRunning()).thenReturn(false);
+
+        TokenRangeReplicasResponse result = instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM);
+
+        assertThat(result.readReplicas().get(0).witnessesByDatacenter()).isNull();
+        instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM);
+        verify(jmxClient, times(2)).isRegistered(REPLICA_GROUPS_INFO);
+    }
+
+    @Test
+    public void replicaGroupsUnregisteredWhileCassandraRestartsIsUnavailable()
+    {
+        when(jmxClient.isRegistered(REPLICA_GROUPS_INFO)).thenReturn(true);
+        when(replicaGroupsOperations.replicaGroupsForKeyspaceByDatacenter(TEST_KEYSPACE.name()))
+        .thenThrow(new UndeclaredThrowableException(new InstanceNotFoundException()));
+
+        assertThatThrownBy(() -> instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.RANDOM))
+        .isInstanceOf(OperationUnavailableException.class);
+        verify(storageOperations, never()).getRangeToEndpointWithPortMap(anyString());
+    }
+
+    @Test
     public void witnessesAreNotReportedWhenNotPermittedToCheckForReplicaGroups() throws UnknownHostException
     {
         Map<List<String>, List<String>> readReplicaMappings = new HashMap<>();
@@ -894,7 +977,7 @@ public class TokenRangeReplicaProviderTest
     }
 
     @Test
-    public void writeWitnessesMustMatchReadWitnessesForTheSameReplicas()
+    public void writeWitnessMustNotBeFullForReadsOfTheSameReplicas()
     {
         // No range movement: the write range has the same replicas as the read range, but reports node 2 as full
         CompositeData[] readPlacement = ranges(range(MIN_TOKEN, MIN_TOKEN, datacenter(TEST_DC1, full(1), full(3), witness(2))));
@@ -909,6 +992,26 @@ public class TokenRangeReplicaProviderTest
         assertThatThrownBy(() -> instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.MURMUR3))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("for writes");
+    }
+
+    @Test
+    public void witnessChangingToFullMayBeFullForWritesFirst()
+    {
+        // While B moves, Cassandra makes it a full replica for writes before it is one for reads
+        CompositeData[] readPlacement = ranges(range(MIN_TOKEN, MIN_TOKEN, datacenter(TEST_DC1, full(1), full(2), witness(3))));
+        CompositeData[] writePlacement = ranges(range(MIN_TOKEN, MIN_TOKEN, datacenter(TEST_DC1, full(1), full(2), full(3))));
+        stubReplicaGroups(replicaGroups(networkTopologyScope(TEST_DC1, "3/1"),
+                                        readPlacement,
+                                        writePlacement,
+                                        peer(1, TEST_DC1, "127.0.0.1:7000", "JOINED", "UP"),
+                                        peer(2, TEST_DC1, "127.0.0.2:7000", "JOINED", "UP"),
+                                        peer(3, TEST_DC1, "127.0.0.3:7000", "MOVING", "UP")));
+
+        TokenRangeReplicasResponse result = instance.tokenRangeReplicas(TEST_KEYSPACE, Partitioners.MURMUR3);
+
+        assertThat(result.readReplicas().get(0).witnessesByDatacenter())
+        .isEqualTo(ImmutableMap.of(TEST_DC1, Collections.singletonList("127.0.0.3:7000")));
+        assertThat(result.writeReplicas().get(0).witnessesByDatacenter()).isEmpty();
     }
 
     @Test

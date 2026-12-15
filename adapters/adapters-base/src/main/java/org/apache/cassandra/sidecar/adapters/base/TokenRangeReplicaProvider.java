@@ -21,6 +21,7 @@ package org.apache.cassandra.sidecar.adapters.base;
 import java.net.UnknownHostException;
 import java.util.AbstractMap;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
@@ -28,10 +29,12 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import javax.management.InstanceNotFoundException;
 import javax.management.openmbean.CompositeData;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -42,6 +45,7 @@ import org.slf4j.LoggerFactory;
 import org.apache.cassandra.sidecar.adapters.base.NodeInfo.NodeState;
 import org.apache.cassandra.sidecar.adapters.base.NodeInfo.NodeStatus;
 import org.apache.cassandra.sidecar.adapters.base.data.ReplicaGroups;
+import org.apache.cassandra.sidecar.adapters.base.exception.OperationUnavailableException;
 import org.apache.cassandra.sidecar.adapters.base.jmx.ClusterMembershipJmxOperations;
 import org.apache.cassandra.sidecar.adapters.base.jmx.EndpointSnitchJmxOperations;
 import org.apache.cassandra.sidecar.adapters.base.jmx.GossipDependentStorageJmxOperations;
@@ -79,21 +83,25 @@ public class TokenRangeReplicaProvider
     }
 
     /**
-     * How long Cassandra is taken not to register the ReplicaGroupsInfo MBean before checking again. Cassandra
-     * accepts JMX connections before it registers the MBean during startup, so its absence is not taken as final.
+     * How long the JMX role is taken not to be permitted to describe or execute the ReplicaGroupsInfo MBean before
+     * checking again, as permissions can be granted while the sidecar runs
      */
-    private static final long REPLICA_GROUPS_INFO_RECHECK_NANOS = TimeUnit.SECONDS.toNanos(60);
+    private static final long ACCESS_DENIED_RECHECK_NANOS = TimeUnit.SECONDS.toNanos(60);
+    /** Operation modes of a Cassandra instance that has yet to finish starting, and so to register its MBeans */
+    private static final Set<String> STARTING_OPERATION_MODES = new HashSet<>(Arrays.asList("STARTING", "JOINING"));
 
     protected final JmxClient jmxClient;
     private final DnsResolver dnsResolver;
-    /**
-     * Whether Cassandra registers the ReplicaGroupsInfo MBean, once found to; it is never unregistered, so this is
-     * only reset when the JMX role turns out not to be permitted to execute it
-     */
+    /** Whether Cassandra registers the ReplicaGroupsInfo MBean, once found to; it is never unregistered */
     private volatile boolean replicaGroupsInfoRegistered = false;
-    /** When Cassandra was last found not to register the ReplicaGroupsInfo MBean, or {@code null} if never */
-    private volatile Long replicaGroupsInfoAbsentSinceNanos = null;
-    private final AtomicBoolean replicaGroupsInfoAccessDeniedLogged = new AtomicBoolean(false);
+    /** Whether Cassandra was found to have started without registering the ReplicaGroupsInfo MBean */
+    private volatile boolean replicaGroupsInfoAbsent = false;
+    /** When the JMX role was last found not to be permitted to describe the MBean, or {@code null} if never */
+    private volatile Long describeDeniedSinceNanos = null;
+    /** When the JMX role was last found not to be permitted to execute the MBean, or {@code null} if never */
+    private volatile Long executeDeniedSinceNanos = null;
+    private final AtomicBoolean describeDeniedLogged = new AtomicBoolean(false);
+    private final AtomicBoolean executeDeniedLogged = new AtomicBoolean(false);
 
     private static final Logger LOGGER = LoggerFactory.getLogger(TokenRangeReplicaProvider.class);
 
@@ -113,7 +121,7 @@ public class TokenRangeReplicaProvider
 
         // Cassandra versions that support witness replicas report the whole placement, witnesses included, in a
         // single call, so the response is built from one consistent view of the ring
-        if (isReplicaGroupsInfoRegistered())
+        if (isReplicaGroupsInfoRegistered(storage))
         {
             ReplicaGroups replicaGroups = replicaGroups(keyspace.name());
             if (replicaGroups != null)
@@ -148,53 +156,78 @@ public class TokenRangeReplicaProvider
     }
 
     /**
-     * @return whether Cassandra registers the ReplicaGroupsInfo MBean, which only versions that support witness
-     * replicas do. This is checked once registered, and otherwise at most every
-     * {@link #REPLICA_GROUPS_INFO_RECHECK_NANOS}, rather than on every call.
+     * Finds out whether Cassandra registers the ReplicaGroupsInfo MBean, which only versions that support witness
+     * replicas do.
+     * <p>
+     * Cassandra accepts JMX connections long before it registers the MBean: during startup, which includes
+     * bootstrapping, so possibly for hours. Building the replicas from the StorageService MBean until then would make
+     * the response switch from reporting no witnesses to reporting them, so while Cassandra is starting the call
+     * fails as unavailable instead. Cassandra registers the MBean before it starts the native transport, so the MBean
+     * is known to be absent once the native transport is running.
+     *
+     * @return {@code true} if the MBean is registered, or {@code false} if the replicas are to be built from the
+     * StorageService MBean without witnesses
+     * @throws OperationUnavailableException if Cassandra is starting, and so may yet register the MBean
      */
-    private boolean isReplicaGroupsInfoRegistered()
+    private boolean isReplicaGroupsInfoRegistered(StorageJmxOperations storage)
     {
         if (replicaGroupsInfoRegistered)
         {
             return true;
         }
-        long now = System.nanoTime();
-        Long absentSince = replicaGroupsInfoAbsentSinceNanos;
-        if (absentSince != null && now - absentSince < REPLICA_GROUPS_INFO_RECHECK_NANOS)
+        if (replicaGroupsInfoAbsent || isRecent(describeDeniedSinceNanos))
         {
             return false;
         }
 
-        boolean registered;
         try
         {
-            registered = checkReplicaGroupsInfoRegistered();
+            if (checkReplicaGroupsInfoRegistered())
+            {
+                replicaGroupsInfoRegistered = true;
+                LOGGER.info("Cassandra registers {}, so witness replicas are reported", REPLICA_GROUPS_INFO_OBJ_NAME);
+                return true;
+            }
         }
         catch (SecurityException exception)
         {
             // With JMX authorization, checking requires the DESCRIBE permission on the MBean, without which it
-            // could not be read from either
-            warnAccessDenied("describe", exception);
-            registered = false;
+            // could not be executed either
+            describeDeniedSinceNanos = System.nanoTime();
+            warnAccessDenied(describeDeniedLogged, "describe", exception);
+            return false;
         }
 
-        if (registered)
+        if (storage.isNativeTransportRunning())
         {
-            replicaGroupsInfoRegistered = true;
-            LOGGER.info("Cassandra registers {}, so witness replicas are reported", REPLICA_GROUPS_INFO_OBJ_NAME);
+            replicaGroupsInfoAbsent = true;
+            LOGGER.info("Cassandra does not register {}, so witness replicas are not reported",
+                        REPLICA_GROUPS_INFO_OBJ_NAME);
+            return false;
         }
-        else
+        String operationMode = storage.getOperationMode();
+        if (STARTING_OPERATION_MODES.contains(operationMode))
         {
-            replicaGroupsInfoAbsentSinceNanos = now;
-            LOGGER.debug("Cassandra does not register {}, so witness replicas are not reported",
-                         REPLICA_GROUPS_INFO_OBJ_NAME);
+            throw new OperationUnavailableException("Cassandra is starting (operation mode " + operationMode
+                                                    + "), and the token range replicas are reported once it has "
+                                                    + "registered " + REPLICA_GROUPS_INFO_OBJ_NAME
+                                                    + " or started the native transport");
         }
-        return registered;
+        // Cassandra has started, but the native transport has been stopped, so the MBean is not known to be absent
+        // and is checked for again on the next call
+        LOGGER.debug("Cassandra does not register {} and its native transport is not running, so witness replicas "
+                     + "are not reported", REPLICA_GROUPS_INFO_OBJ_NAME);
+        return false;
     }
 
-    private void warnAccessDenied(String permission, SecurityException exception)
+    private static boolean isRecent(@Nullable Long sinceNanos)
     {
-        if (replicaGroupsInfoAccessDeniedLogged.compareAndSet(false, true))
+        return sinceNanos != null && System.nanoTime() - sinceNanos < ACCESS_DENIED_RECHECK_NANOS;
+    }
+
+    private static void warnAccessDenied(AtomicBoolean logged, String permission, SecurityException exception)
+    {
+        if (logged.compareAndSet(false, true))
         {
             LOGGER.warn("The JMX role is not permitted to {} {}, so token range replicas are reported without "
                         + "witnesses. Cassandra versions that support witness replicas need the role to be granted "
@@ -208,12 +241,13 @@ public class TokenRangeReplicaProvider
      * Failures are not recovered from by building the replicas from the StorageService MBean instead: the
      * response would then alternate between reporting witnesses and not, and ranges split differently, depending
      * on which call last failed. Witnesses that do not match the replication factor are rejected, as an
-     * unreported witness would be read as a full replica.
+     * unreported witness would be read as a full replica. The MBean being unregistered, as while Cassandra restarts,
+     * fails the call as unavailable.
      * <p>
      * The exception is the JMX role not being permitted to execute the MBean, which a role permitted to describe
      * it can be. That fails every call alike, so it is reported the same way as not being permitted to describe
      * it: the replicas are built from the StorageService MBean, without witnesses, and the MBean is not called
-     * again until {@link #REPLICA_GROUPS_INFO_RECHECK_NANOS} has passed.
+     * again until {@link #ACCESS_DENIED_RECHECK_NANOS} has passed.
      *
      * @return the placement, or {@code null} for the replicas to be built from the StorageService MBean instead,
      * which is when the keyspace does not exist, so that it is reported as such, Cassandra reports no ranges, or
@@ -222,6 +256,10 @@ public class TokenRangeReplicaProvider
     @Nullable
     private ReplicaGroups replicaGroups(String keyspace)
     {
+        if (isRecent(executeDeniedSinceNanos))
+        {
+            return null;
+        }
         CompositeData data;
         try
         {
@@ -229,11 +267,9 @@ public class TokenRangeReplicaProvider
         }
         catch (SecurityException exception)
         {
-            warnAccessDenied("execute", exception);
-            // Checked again only once the recheck interval has passed, as when the MBean is not permitted to be
-            // described, rather than making a failing call on every request
-            replicaGroupsInfoAbsentSinceNanos = System.nanoTime();
-            replicaGroupsInfoRegistered = false;
+            // Called again only once the recheck interval has passed, rather than failing on every request
+            executeDeniedSinceNanos = System.nanoTime();
+            warnAccessDenied(executeDeniedLogged, "execute", exception);
             return null;
         }
         catch (RuntimeException exception)
@@ -242,8 +278,14 @@ public class TokenRangeReplicaProvider
             {
                 return null;
             }
+            if (hasCause(exception, InstanceNotFoundException.class))
+            {
+                throw new OperationUnavailableException(REPLICA_GROUPS_INFO_OBJ_NAME + " is not registered, as while "
+                                                        + "Cassandra restarts", exception);
+            }
             throw exception;
         }
+        executeDeniedSinceNanos = null;
 
         ReplicaGroups replicaGroups = new ReplicaGroups(data);
         if (replicaGroups.readPlacement.isEmpty())
@@ -258,6 +300,18 @@ public class TokenRangeReplicaProvider
     /**
      * @return {@code true} if Cassandra's ReplicaGroupsInfo MBean failed because the keyspace does not exist
      */
+    private static boolean hasCause(Throwable throwable, Class<? extends Throwable> causeClass)
+    {
+        for (Throwable cause = throwable; cause != null; cause = cause.getCause())
+        {
+            if (causeClass.isInstance(cause))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @VisibleForTesting
     static boolean isUnknownKeyspace(Throwable throwable)
     {

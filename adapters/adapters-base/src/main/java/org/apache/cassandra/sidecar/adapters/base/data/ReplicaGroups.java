@@ -70,10 +70,16 @@ public class ReplicaGroups
      * The read placement is checked against the replication factor. The write placement cannot be: during a range
      * movement it also holds pending replicas, beyond what the replication factor assigns, and that may not show in
      * the replica count when a datacenter has fewer nodes than the replication factor. Instead, wherever a write
-     * range has the same replicas as the read range with the same bounds, it must report the same witnesses.
+     * range has the same replicas as the read range with the same bounds, its witnesses must be witnesses for reads
+     * too.
+     * <p>
+     * They need not all be: during a range movement, Cassandra makes a replica that is changing from witness to
+     * full a full replica for writes before it is one for reads. The reverse cannot happen, as a replica is only a
+     * witness for writes if it is a witness both before and after the movement, and reporting a full replica as a
+     * witness for writes would have it skipped by clients writing to full replicas only.
      *
      * @throws IllegalStateException if the witnesses do not match the replication factor, or the write placement
-     *                               reports different witnesses than the read placement for the same replicas
+     *                               reports a witness that is a full replica for reads of the same replicas
      */
     public void checkWitnesses()
     {
@@ -96,11 +102,11 @@ public class ReplicaGroups
                 List<Replica> readReplicas = read.replicasByDatacenter.getOrDefault(byDatacenter.getKey(),
                                                                                     Collections.emptyList());
                 if (nodeIds(byDatacenter.getValue(), false).equals(nodeIds(readReplicas, false))
-                    && !nodeIds(byDatacenter.getValue(), true).equals(nodeIds(readReplicas, true)))
+                    && !nodeIds(readReplicas, true).containsAll(nodeIds(byDatacenter.getValue(), true)))
                 {
                     throw new IllegalStateException(String.format(
-                    "Cassandra reported witnesses %s for writes and %s for reads of range (%s, %s] in datacenter %s, "
-                    + "which has the same replicas for both",
+                    "Cassandra reported witnesses %s for writes, which are not all witnesses for reads (%s), of range "
+                    + "(%s, %s] in datacenter %s, which has the same replicas for both",
                     nodeIds(byDatacenter.getValue(), true), nodeIds(readReplicas, true),
                     write.start, write.end, byDatacenter.getKey()));
                 }
