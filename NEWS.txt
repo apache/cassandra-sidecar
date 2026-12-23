@@ -13,6 +13,17 @@ Upgrading
       (for example, ".*") to preserve the prior permissive behavior. When using the
       FastCassandraInputValidator implementation, the validation will always take place and will be
       aligned with CASSANDRA-21389.
+    - In CASSSIDECAR-374, three new internal tables (cluster_ops, cluster_ops_node_state, and
+      active_cluster_ops) are created in the Sidecar schema when operational_job.durable_tracking_enabled
+      is true. Their TTL is controlled by operational_job.tables_ttl (default 90d). Durable tracking and
+      job coordination are disabled by default and both require sidecar.schema.is_enabled.
+    - In CASSSIDECAR-500 and CASSSIDECAR-501, restore job cloud credentials are sanitized once a restore job
+      completes, and a new blob_restore.allowed_credential_types setting in sidecar.yaml (default [STATIC, IAM])
+      restricts the credential modes accepted at restore job creation. Requests using a disallowed
+      credentialType are rejected with HTTP 400.
+    - In CASSSIDECAR-506, ring and token range replica responses report nodes with unknown status as "Unknown"
+      instead of "?". Clients parsing this value should be updated.
+    - In CASSSIDECAR-477, the filesystem path is no longer included in an HTTP response.
 
 New features
 ------------
@@ -26,6 +37,31 @@ New features
       when creating the job and poll the progress to keep staging close to the uploads.
     - Snapshot name validation on the list snapshot endpoint (CASSSIDECAR-461), with a configurable
       allowed_chars_for_snapshot_name pattern under cassandra_input_validation in sidecar.yaml.
+    - Durable operational job tracking (CASSSIDECAR-373, CASSSIDECAR-374), with a storage provider interface and
+      a Cassandra-backed implementation. Enable it with operational_job.durable_tracking_enabled.
+    - Cluster-wide operational job coordination and local Sidecar jobs (CASSSIDECAR-377, CASSSIDECAR-378,
+      CASSSIDECAR-508). Enable it with operational_job.coordination_enabled, which requires durable tracking and
+      a sidecar.schema.replication_factor of at least 3. Related settings are
+      operational_job.local_job_coordination_delay and operational_job.node_execution_timeout.
+    - A per-node restart job and a replica-aware ring health check (CASSSIDECAR-514).
+    - Configuration retrieval and RFC 6902-inspired JSON Patch support in ConfigurationManager
+      (CASSSIDECAR-427, CASSSIDECAR-429).
+    - Server option to disable all SSTable verification in SSTableImporter (CASSSIDECAR-513), via
+      sidecar.sstable_import.verification_enabled in sidecar.yaml.
+    - Server-side restriction of the credential modes allowed for restore jobs (CASSSIDECAR-501), and
+      sanitization of cloud credentials on restore job completion (CASSSIDECAR-500).
+    - Support for retrying on HTTP 429 responses in the client (CASSSIDECAR-465).
+    - CDC improvements: nested UDT deserialization fix (CASSSIDECAR-507), log_only mode no longer requires Kafka
+      producer configuration (CASSSIDECAR-492), correct handling of batches mixing CDC-enabled and CDC-disabled
+      tables (CASSSIDECAR-499), schema store reload on Kafka config changes (CASSSIDECAR-493), wiring of CDC
+      configs to SidecarCdcOptions (CASSSIDECAR-483), fixed lifecycle metrics (CASSSIDECAR-489), and an
+      injectable CassandraBridge (CASSSIDECAR-511).
+    - Schema is now fetched using a describe statement instead of the Java driver (CASSSIDECAR-505).
+
+Security
+--------
+    - Prevent path traversal via the restore slice storage key (CASSSIDECAR-517).
+    - Disable Netty wire logging on the HTTP server (CASSSIDECAR-496).
 
 0.4
 ===
