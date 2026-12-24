@@ -396,6 +396,11 @@ public class RestartJob extends LocalJob
         return RETRY_BASE_DELAY_MS * attempt + ThreadLocalRandom.current().nextLong(RETRY_JITTER_MS);
     }
 
+    static long maxTotalRetryBackoffMillis(int retries)
+    {
+        return RETRY_BASE_DELAY_MS * retries * (retries + 1) / 2 + RETRY_JITTER_MS * retries;
+    }
+
     private boolean hasTimeLeft(long startNanos, SecondBoundConfiguration timeout)
     {
         return timeProvider.nanoTime() - startNanos < TimeUnit.MILLISECONDS.toNanos(timeout.toMillis());
