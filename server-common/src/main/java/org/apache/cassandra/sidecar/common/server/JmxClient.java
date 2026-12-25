@@ -20,6 +20,7 @@ package org.apache.cassandra.sidecar.common.server;
 
 import java.io.Closeable;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.net.MalformedURLException;
 import java.rmi.server.RMIClientSocketFactory;
 import java.rmi.server.RMISocketFactory;
@@ -122,6 +123,30 @@ public class JmxClient implements NotificationListener, Closeable
         catch (MalformedObjectNameException e)
         {
             throw new RuntimeException(String.format("Invalid remote object name '%s'", remoteName), e);
+        }
+    }
+
+    /**
+     * Checks whether an MBean is registered, which lets callers find out whether the connected Cassandra provides an
+     * MBean without invoking it and handling the failure.
+     *
+     * @param remoteName the name of the MBean within the connected MBean Server
+     * @return {@code true} if the MBean is registered, {@code false} otherwise
+     */
+    public boolean isRegistered(String remoteName)
+    {
+        checkConnection();
+        try
+        {
+            return mBeanServerConnection.isRegistered(new ObjectName(remoteName));
+        }
+        catch (MalformedObjectNameException e)
+        {
+            throw new RuntimeException(String.format("Invalid remote object name '%s'", remoteName), e);
+        }
+        catch (IOException e)
+        {
+            throw new UncheckedIOException(String.format("Failed to check whether '%s' is registered", remoteName), e);
         }
     }
 

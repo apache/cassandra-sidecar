@@ -197,6 +197,12 @@ public class GossipDependentStorageJmxOperations implements StorageJmxOperations
     }
 
     @Override
+    public boolean isNativeTransportRunning()
+    {
+        return delegate.isNativeTransportRunning();
+    }
+
+    @Override
     public void stopGossiping()
     {
         delegate.stopGossiping();

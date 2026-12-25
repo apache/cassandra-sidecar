@@ -21,23 +21,35 @@ package org.apache.cassandra.sidecar.adapters.base;
 import java.net.UnknownHostException;
 import java.util.AbstractMap;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import javax.management.InstanceNotFoundException;
+import javax.management.openmbean.CompositeData;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.net.HostAndPort;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.sidecar.adapters.base.NodeInfo.NodeState;
+import org.apache.cassandra.sidecar.adapters.base.NodeInfo.NodeStatus;
+import org.apache.cassandra.sidecar.adapters.base.data.ReplicaGroups;
+import org.apache.cassandra.sidecar.adapters.base.exception.OperationUnavailableException;
 import org.apache.cassandra.sidecar.adapters.base.jmx.ClusterMembershipJmxOperations;
 import org.apache.cassandra.sidecar.adapters.base.jmx.EndpointSnitchJmxOperations;
 import org.apache.cassandra.sidecar.adapters.base.jmx.GossipDependentStorageJmxOperations;
+import org.apache.cassandra.sidecar.adapters.base.jmx.ReplicaGroupsInfoJmxOperations;
 import org.apache.cassandra.sidecar.adapters.base.jmx.StorageJmxOperations;
 import org.apache.cassandra.sidecar.common.response.GossipInfoResponse;
 import org.apache.cassandra.sidecar.common.response.TokenRangeReplicasResponse;
@@ -51,10 +63,12 @@ import org.apache.cassandra.sidecar.common.server.data.Name;
 import org.apache.cassandra.sidecar.common.server.dns.DnsResolver;
 import org.apache.cassandra.sidecar.common.server.utils.GossipInfoParser;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import static java.util.stream.Collectors.toList;
 import static org.apache.cassandra.sidecar.adapters.base.jmx.ClusterMembershipJmxOperations.FAILURE_DETECTOR_OBJ_NAME;
 import static org.apache.cassandra.sidecar.adapters.base.jmx.EndpointSnitchJmxOperations.ENDPOINT_SNITCH_INFO_OBJ_NAME;
+import static org.apache.cassandra.sidecar.adapters.base.jmx.ReplicaGroupsInfoJmxOperations.REPLICA_GROUPS_INFO_OBJ_NAME;
 import static org.apache.cassandra.sidecar.adapters.base.jmx.StorageJmxOperations.STORAGE_SERVICE_OBJ_NAME;
 import static org.apache.cassandra.sidecar.common.server.cluster.locator.TokenRangeReplicas.generateTokenRangeReplicas;
 
@@ -68,8 +82,26 @@ public class TokenRangeReplicaProvider
     {
     }
 
+    /**
+     * How long the JMX role is taken not to be permitted to describe or execute the ReplicaGroupsInfo MBean before
+     * checking again, as permissions can be granted while the sidecar runs
+     */
+    private static final long ACCESS_DENIED_RECHECK_NANOS = TimeUnit.SECONDS.toNanos(60);
+    /** Operation modes of a Cassandra instance that has yet to finish starting, and so to register its MBeans */
+    private static final Set<String> STARTING_OPERATION_MODES = new HashSet<>(Arrays.asList("STARTING", "JOINING"));
+
     protected final JmxClient jmxClient;
     private final DnsResolver dnsResolver;
+    /** Whether Cassandra registers the ReplicaGroupsInfo MBean, once found to; it is never unregistered */
+    private volatile boolean replicaGroupsInfoRegistered = false;
+    /** Whether Cassandra was found to have started without registering the ReplicaGroupsInfo MBean */
+    private volatile boolean replicaGroupsInfoAbsent = false;
+    /** When the JMX role was last found not to be permitted to describe the MBean, or {@code null} if never */
+    private volatile Long describeDeniedSinceNanos = null;
+    /** When the JMX role was last found not to be permitted to execute the MBean, or {@code null} if never */
+    private volatile Long executeDeniedSinceNanos = null;
+    private final AtomicBoolean describeDeniedLogged = new AtomicBoolean(false);
+    private final AtomicBoolean executeDeniedLogged = new AtomicBoolean(false);
 
     private static final Logger LOGGER = LoggerFactory.getLogger(TokenRangeReplicaProvider.class);
 
@@ -84,7 +116,19 @@ public class TokenRangeReplicaProvider
     {
         Objects.requireNonNull(keyspace, "keyspace must be non-null");
 
+        // Checks gossip is running, whichever MBean the replicas are then built from
         StorageJmxOperations storage = initializeStorageOps();
+
+        // Cassandra versions that support witness replicas report the whole placement, witnesses included, in a
+        // single call, so the response is built from one consistent view of the ring
+        if (isReplicaGroupsInfoRegistered(storage))
+        {
+            ReplicaGroups replicaGroups = replicaGroups(keyspace.name());
+            if (replicaGroups != null)
+            {
+                return tokenRangeReplicas(replicaGroups, partitioner);
+            }
+        }
 
         List<TokenRangeReplicas> naturalTokenRangeReplicas =
         getTokenRangeReplicas("Natural", keyspace.name(), partitioner, storage::getRangeToEndpointWithPortMap);
@@ -109,6 +153,308 @@ public class TokenRangeReplicaProvider
         return new TokenRangeReplicasResponse(writeReplicas,
                                               readReplicas,
                                               replicaMetadata);
+    }
+
+    /**
+     * Finds out whether Cassandra registers the ReplicaGroupsInfo MBean, which only versions that support witness
+     * replicas do.
+     * <p>
+     * Cassandra accepts JMX connections long before it registers the MBean: during startup, which includes
+     * bootstrapping, so possibly for hours. Building the replicas from the StorageService MBean until then would make
+     * the response switch from reporting no witnesses to reporting them, so while Cassandra is starting the call
+     * fails as unavailable instead. Cassandra registers the MBean before it starts the native transport, so the MBean
+     * is known to be absent once the native transport is running.
+     *
+     * @return {@code true} if the MBean is registered, or {@code false} if the replicas are to be built from the
+     * StorageService MBean without witnesses
+     * @throws OperationUnavailableException if Cassandra is starting, and so may yet register the MBean
+     */
+    private boolean isReplicaGroupsInfoRegistered(StorageJmxOperations storage)
+    {
+        if (replicaGroupsInfoRegistered)
+        {
+            return true;
+        }
+        if (replicaGroupsInfoAbsent || isRecent(describeDeniedSinceNanos))
+        {
+            return false;
+        }
+
+        try
+        {
+            if (checkReplicaGroupsInfoRegistered())
+            {
+                replicaGroupsInfoRegistered = true;
+                LOGGER.info("Cassandra registers {}, so witness replicas are reported", REPLICA_GROUPS_INFO_OBJ_NAME);
+                return true;
+            }
+        }
+        catch (SecurityException exception)
+        {
+            // With JMX authorization, checking requires the DESCRIBE permission on the MBean, without which it
+            // could not be executed either
+            describeDeniedSinceNanos = System.nanoTime();
+            warnAccessDenied(describeDeniedLogged, "describe", exception);
+            return false;
+        }
+
+        if (storage.isNativeTransportRunning())
+        {
+            replicaGroupsInfoAbsent = true;
+            LOGGER.info("Cassandra does not register {}, so witness replicas are not reported",
+                        REPLICA_GROUPS_INFO_OBJ_NAME);
+            return false;
+        }
+        String operationMode = storage.getOperationMode();
+        if (STARTING_OPERATION_MODES.contains(operationMode))
+        {
+            throw new OperationUnavailableException("Cassandra is starting (operation mode " + operationMode
+                                                    + "), and the token range replicas are reported once it has "
+                                                    + "registered " + REPLICA_GROUPS_INFO_OBJ_NAME
+                                                    + " or started the native transport");
+        }
+        // Cassandra has started, but the native transport has been stopped, so the MBean is not known to be absent
+        // and is checked for again on the next call
+        LOGGER.debug("Cassandra does not register {} and its native transport is not running, so witness replicas "
+                     + "are not reported", REPLICA_GROUPS_INFO_OBJ_NAME);
+        return false;
+    }
+
+    private static boolean isRecent(@Nullable Long sinceNanos)
+    {
+        return sinceNanos != null && System.nanoTime() - sinceNanos < ACCESS_DENIED_RECHECK_NANOS;
+    }
+
+    private static void warnAccessDenied(AtomicBoolean logged, String permission, SecurityException exception)
+    {
+        if (logged.compareAndSet(false, true))
+        {
+            LOGGER.warn("The JMX role is not permitted to {} {}, so token range replicas are reported without "
+                        + "witnesses. Cassandra versions that support witness replicas need the role to be granted "
+                        + "DESCRIBE and EXECUTE on it.", permission, REPLICA_GROUPS_INFO_OBJ_NAME, exception);
+        }
+    }
+
+    /**
+     * Retrieves the placement of a keyspace from Cassandra's ReplicaGroupsInfo MBean and checks its witnesses.
+     * <p>
+     * Failures are not recovered from by building the replicas from the StorageService MBean instead: the
+     * response would then alternate between reporting witnesses and not, and ranges split differently, depending
+     * on which call last failed. Witnesses that do not match the replication factor are rejected, as an
+     * unreported witness would be read as a full replica. The MBean being unregistered, as while Cassandra restarts,
+     * fails the call as unavailable.
+     * <p>
+     * The exception is the JMX role not being permitted to execute the MBean, which a role permitted to describe
+     * it can be. That fails every call alike, so it is reported the same way as not being permitted to describe
+     * it: the replicas are built from the StorageService MBean, without witnesses, and the MBean is not called
+     * again until {@link #ACCESS_DENIED_RECHECK_NANOS} has passed.
+     *
+     * @return the placement, or {@code null} for the replicas to be built from the StorageService MBean instead,
+     * which is when the keyspace does not exist, so that it is reported as such, Cassandra reports no ranges, or
+     * the JMX role is not permitted to execute the MBean
+     */
+    @Nullable
+    private ReplicaGroups replicaGroups(String keyspace)
+    {
+        if (isRecent(executeDeniedSinceNanos))
+        {
+            return null;
+        }
+        CompositeData data;
+        try
+        {
+            data = initializeReplicaGroupsInfoProxy().replicaGroupsForKeyspaceByDatacenter(keyspace);
+        }
+        catch (SecurityException exception)
+        {
+            // Called again only once the recheck interval has passed, rather than failing on every request
+            executeDeniedSinceNanos = System.nanoTime();
+            warnAccessDenied(executeDeniedLogged, "execute", exception);
+            return null;
+        }
+        catch (RuntimeException exception)
+        {
+            if (isUnknownKeyspace(exception))
+            {
+                return null;
+            }
+            if (hasCause(exception, InstanceNotFoundException.class))
+            {
+                throw new OperationUnavailableException(REPLICA_GROUPS_INFO_OBJ_NAME + " is not registered, as while "
+                                                        + "Cassandra restarts", exception);
+            }
+            throw exception;
+        }
+        executeDeniedSinceNanos = null;
+
+        ReplicaGroups replicaGroups = new ReplicaGroups(data);
+        if (replicaGroups.readPlacement.isEmpty())
+        {
+            LOGGER.debug("Cassandra reports no replica groups for keyspace={}", keyspace);
+            return null;
+        }
+        replicaGroups.checkWitnesses();
+        return replicaGroups;
+    }
+
+    /**
+     * @return {@code true} if {@code throwable}, or any exception in its cause chain, is a {@code causeClass}
+     */
+    private static boolean hasCause(Throwable throwable, Class<? extends Throwable> causeClass)
+    {
+        for (Throwable cause = throwable; cause != null; cause = cause.getCause())
+        {
+            if (causeClass.isInstance(cause))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @return {@code true} if Cassandra's ReplicaGroupsInfo MBean failed because the keyspace does not exist
+     */
+    @VisibleForTesting
+    static boolean isUnknownKeyspace(Throwable throwable)
+    {
+        for (Throwable cause = throwable; cause != null; cause = cause.getCause())
+        {
+            if (cause instanceof IllegalArgumentException
+                && cause.getMessage() != null
+                && cause.getMessage().startsWith("Unknown keyspace"))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private TokenRangeReplicasResponse tokenRangeReplicas(ReplicaGroups replicaGroups, Partitioner partitioner)
+    {
+        Map<String, ReplicaMetadata> replicaMetadata = new HashMap<>(replicaGroups.peers.size());
+        for (ReplicaGroups.Peer peer : replicaGroups.peers.values())
+        {
+            replicaMetadata.put(peer.broadcastAddressAndPort, replicaMetadata(peer.broadcastAddressAndPort,
+                                                                              state(peer.nodeState),
+                                                                              status(peer.nodeStatus),
+                                                                              peer.datacenter));
+        }
+        return new TokenRangeReplicasResponse(replicaInfos(replicaGroups.writePlacement, replicaGroups.peers, partitioner),
+                                              replicaInfos(replicaGroups.readPlacement, replicaGroups.peers, partitioner),
+                                              replicaMetadata);
+    }
+
+    private static List<ReplicaInfo> replicaInfos(List<ReplicaGroups.RangePlacement> placement,
+                                                  Map<Integer, ReplicaGroups.Peer> peers,
+                                                  Partitioner partitioner)
+    {
+        // Sorted by the bounds as tokens, before they are turned into strings
+        List<Map.Entry<TokenRangeReplicas, ReplicaInfo>> replicaInfos = new ArrayList<>();
+        for (ReplicaGroups.RangePlacement range : placement)
+        {
+            Map<String, List<String>> replicasByDc = new HashMap<>();
+            Map<String, List<String>> witnessesByDc = new HashMap<>();
+            for (Map.Entry<String, List<ReplicaGroups.Replica>> byDatacenter : range.replicasByDatacenter.entrySet())
+            {
+                for (ReplicaGroups.Replica replica : byDatacenter.getValue())
+                {
+                    String endpoint = endpoint(peers, replica.nodeId);
+                    replicasByDc.computeIfAbsent(byDatacenter.getKey(), dc -> new ArrayList<>()).add(endpoint);
+                    if (replica.isTransient)
+                    {
+                        witnessesByDc.computeIfAbsent(byDatacenter.getKey(), dc -> new ArrayList<>()).add(endpoint);
+                    }
+                }
+            }
+            // The range that wraps ends at the minimum token; it is reported ending at the maximum token instead, as
+            // the StorageService path reports it
+            for (TokenRangeReplicas bounds : generateTokenRangeReplicas(Token.from(range.start),
+                                                                        Token.from(range.end),
+                                                                        partitioner,
+                                                                        Collections.emptySet()))
+            {
+                replicaInfos.add(new AbstractMap.SimpleEntry<>(bounds,
+                                                               new ReplicaInfo(bounds.start().toBigInteger().toString(),
+                                                                               bounds.end().toBigInteger().toString(),
+                                                                               replicasByDc,
+                                                                               witnessesByDc)));
+            }
+        }
+        replicaInfos.sort(Map.Entry.comparingByKey());
+        return replicaInfos.stream().map(Map.Entry::getValue).collect(toList());
+    }
+
+    private static String endpoint(Map<Integer, ReplicaGroups.Peer> peers, int nodeId)
+    {
+        ReplicaGroups.Peer peer = peers.get(nodeId);
+        if (peer == null)
+        {
+            throw new IllegalStateException("Replica group references node " + nodeId + ", which is not in peer_metadata");
+        }
+        return peer.broadcastAddressAndPort;
+    }
+
+    /**
+     * @return the metadata of a replica, from its {@code host:port} endpoint
+     */
+    private ReplicaMetadata replicaMetadata(String endpoint, String state, String status, String datacenter)
+    {
+        HostAndPort hap = HostAndPort.fromString(endpoint);
+        String fqdn;
+        try
+        {
+            fqdn = dnsResolver.reverseResolve(hap.getHost());
+        }
+        catch (UnknownHostException e)
+        {
+            throw new RuntimeException(String.format("Failed to resolve fqdn for replica %s ", endpoint), e);
+        }
+        return new ReplicaMetadata(state, status, fqdn, hap.getHost(), hap.getPort(), datacenter);
+    }
+
+    /**
+     * @return the state reported for a node, from its cluster metadata state
+     * @throws IllegalStateException for a state that is not known, rather than reporting the node as stable when
+     *                               it may be in transition
+     */
+    @VisibleForTesting
+    static String state(String nodeState)
+    {
+        switch (nodeState)
+        {
+            case "JOINED":
+                return NodeState.NORMAL.displayName();
+            case "REGISTERED":
+            case "BOOTSTRAPPING":
+                return NodeState.JOINING.displayName();
+            case "BOOT_REPLACING":
+                return NodeState.REPLACING.displayName();
+            case "LEAVING":
+            case "LEFT":
+                return NodeState.LEAVING.displayName();
+            case "MOVING":
+                return NodeState.MOVING.displayName();
+            default:
+                throw new IllegalStateException("Unknown node_state " + nodeState);
+        }
+    }
+
+    /**
+     * @return the status reported for a node, from its failure detector status
+     */
+    @VisibleForTesting
+    static String status(String nodeStatus)
+    {
+        switch (nodeStatus)
+        {
+            case "UP":
+                return NodeStatus.UP.displayName();
+            case "DOWN":
+                return NodeStatus.DOWN.displayName();
+            default:
+                return RingProvider.UNKNOWN;
+        }
     }
 
     private List<TokenRangeReplicas> getTokenRangeReplicas(String rangeType, String keyspace, Partitioner partitioner,
@@ -154,27 +500,21 @@ public class TokenRangeReplicaProvider
                          .map(TokenRangeReplicas::replicaSet)
                          .flatMap(Collection::stream)
                          .distinct()
-                         .map(replica -> {
-                             try
-                             {
-                                 HostAndPort hap = HostAndPort.fromString(replica);
-                                 String fqdn = dnsResolver.reverseResolve(hap.getHost());
-                                 String datacenter = hostToDatacenter.get(replica);
-                                 return new AbstractMap.SimpleEntry<>(replica,
-                                                                      new ReplicaMetadata(state.of(replica),
-                                                                                          status.of(replica),
-                                                                                          fqdn,
-                                                                                          hap.getHost(),
-                                                                                          hap.getPort(),
-                                                                                          datacenter));
-                             }
-                             catch (UnknownHostException e)
-                             {
-                                 throw new RuntimeException(
-                                 String.format("Failed to resolve fqdn for replica %s ", replica), e);
-                             }
-                         })
-                         .collect(Collectors.toMap(AbstractMap.SimpleEntry::getKey, AbstractMap.SimpleEntry::getValue));
+                         .collect(Collectors.toMap(Function.identity(),
+                                                   replica -> replicaMetadata(replica,
+                                                                              state.of(replica),
+                                                                              status.of(replica),
+                                                                              hostToDatacenter.get(replica))));
+    }
+
+    protected ReplicaGroupsInfoJmxOperations initializeReplicaGroupsInfoProxy()
+    {
+        return jmxClient.proxy(ReplicaGroupsInfoJmxOperations.class, REPLICA_GROUPS_INFO_OBJ_NAME);
+    }
+
+    protected boolean checkReplicaGroupsInfoRegistered()
+    {
+        return jmxClient.isRegistered(REPLICA_GROUPS_INFO_OBJ_NAME);
     }
 
     protected EndpointSnitchJmxOperations initializeEndpointProxy()

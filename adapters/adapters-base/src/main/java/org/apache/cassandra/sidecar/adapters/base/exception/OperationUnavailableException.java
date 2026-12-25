@@ -27,4 +27,9 @@ public class OperationUnavailableException extends RuntimeException
     {
         super(errorMessage);
     }
+
+    public OperationUnavailableException(String errorMessage, Throwable cause)
+    {
+        super(errorMessage, cause);
+    }
 }

@@ -144,6 +144,20 @@ class JmxClientTest
     }
 
     @Test
+    void testIsRegistered() throws IOException
+    {
+        try (JmxClient client = JmxClient.builder()
+                                         .jmxServiceURL(serviceURL)
+                                         .role("controlRole")
+                                         .password("password")
+                                         .build())
+        {
+            assertThat(client.isRegistered(objectName)).isTrue();
+            assertThat(client.isRegistered("org.apache.cassandra.locator:type=NotRegistered")).isFalse();
+        }
+    }
+
+    @Test
     void testCanCallMethodWithoutEntireInterfaceGetResults() throws IOException
     {
         importMBean.shouldSucceed = false;

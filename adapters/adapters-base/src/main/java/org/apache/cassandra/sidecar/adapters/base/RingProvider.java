@@ -51,7 +51,7 @@ public class RingProvider
 {
     private static final Logger LOGGER = LoggerFactory.getLogger(RingProvider.class);
     private static final String UNKNOWN_SHORT = "?";
-    private static final String UNKNOWN = "Unknown";
+    static final String UNKNOWN = "Unknown";
     private static final String DECIMAL_FORMAT = "##0.00%";
 
     protected final JmxClient jmxClient;
